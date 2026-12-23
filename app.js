@@ -60,7 +60,7 @@ const DEFAULT_SETTINGS = {
   gstin: '33BDIPR5193K1Z1', phone: '7010382793', email: '', state: 'Tamil Nadu (33)',
   upi: '', bank: '', signatory: '', logo: '',
   defaultGst: 'hide', showGstinOnNonGst: false, inclusiveNote: true,
-  prefixInv: 'INV-', prefixQuo: 'QT-', prefixCn: 'CN-',
+  prefixInv: 'INV-', prefixInvGst: '', prefixQuo: 'QT-', prefixCn: 'CN-',
   terms: 'Goods once sold cannot be taken back.\nSubject to Theni jurisdiction.',
   quoteTerms: 'Quotation valid for 15 days.\nInstallation charges extra unless mentioned.',
   sync: { url: '', key: '', email: '', password: '', auto: true },
@@ -131,11 +131,22 @@ function remove(kind, id) {
 }
 function saveSettings() { DB.settings.updatedAt = now(); DB.meta.dirty['settings:settings'] = 1; persist(); }
 
-function nextNumber(kind) {
-  const pref = kind === 'invoices' ? DB.settings.prefixInv : kind === 'quotations' ? DB.settings.prefixQuo : DB.settings.prefixCn;
-  let max = 0;
-  DB[kind].forEach(d => { const m = String(d.number || '').match(/(\d+)\s*$/); if (m) max = Math.max(max, parseInt(m[1], 10)); });
-  return pref + String(max + 1).padStart(4, '0');
+function prefixFor(kind, gst) {
+  const S = DB.settings;
+  if (kind === 'invoices') return (gst && S.prefixInvGst) ? S.prefixInvGst : S.prefixInv;
+  return kind === 'quotations' ? S.prefixQuo : S.prefixCn;
+}
+function nextNumber(kind, gst) {
+  if (gst === undefined) gst = DB.settings.defaultGst === 'show';
+  const pref = prefixFor(kind, gst) || '';
+  let max = 0, pad = 4;
+  DB[kind].forEach(d => {
+    const n = String(d.number || '');
+    if (!n.startsWith(pref)) return;
+    const m = n.slice(pref.length).match(/^(\d+)$/);
+    if (m) { max = Math.max(max, parseInt(m[1], 10)); pad = Math.max(pad, m[1].length); }
+  });
+  return pref + String(max + 1).padStart(pad, '0');
 }
 
 // ---------- calculations ----------
@@ -144,7 +155,7 @@ function calcDoc(doc) {
   const lines = (doc.items || []).map(it => {
     const qty = num(it.qty), rate = num(it.rate), g = num(it.gst ?? 5);
     const gross = qty * rate;
-    const disc = gross * num(it.disc) / 100;
+    const disc = it.dt === '₹' ? Math.min(num(it.disc), gross) : gross * num(it.disc) / 100;
     const amt = gross - disc;
     const tx = amt / (1 + g / 100);
     sub += amt; taxable += tx; tax += amt - tx;
@@ -346,7 +357,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
     const existing = id ? byId(kind, id) : null;
     if (existing) draft = JSON.parse(JSON.stringify(existing));
     else {
-      draft = { id: uid(), number: nextNumber(kind), date: todayISO(), customerId: customerId || '', items: [], discount: 0, showGst: DB.settings.defaultGst === 'show', igst: false, notes: '', terms: kind === 'quotations' ? DB.settings.quoteTerms : kind === 'invoices' ? DB.settings.terms : '' };
+      draft = { id: uid(), _auto: true, number: '', date: todayISO(), customerId: customerId || '', items: [], discount: 0, showGst: DB.settings.defaultGst === 'show', igst: false, notes: '', terms: kind === 'quotations' ? DB.settings.quoteTerms : kind === 'invoices' ? DB.settings.terms : '' };
       if (kind === 'invoices') draft.dueDate = '';
       if (kind === 'quotations') draft.validTill = addDays(todayISO(), 15);
       if (kind === 'credits') { draft.restock = true; draft.reason = ''; draft.invoiceId = ''; }
@@ -357,6 +368,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
         if (fromInvoice) draft.invoiceId = fromInvoice;
       }
       if (kind === 'invoices' && !id) { draft._recv = ''; draft._mode = 'Cash'; }
+      draft.number = nextNumber(kind, draft.showGst);
     }
     if (!draft.items.length) draft.items.push(blankItem());
     draft._key = JSON.stringify(route.params);
@@ -385,7 +397,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
 
   <div class="card"><h3>Items</h3>
     <datalist id="prodList">${live('products').map(p => `<option value="${esc(p.name)}">${money(p.rate)} · Stock ${stockOf(p.id)}</option>`).join('')}</datalist>
-    <table class="items"><thead><tr><th>Item</th><th class="c-qty">Qty</th><th class="c-rate">Rate (incl.)</th><th class="c-disc">Disc %</th><th class="c-amt num">Amount</th><th class="c-x"></th></tr></thead><tbody id="eItems"></tbody></table>
+    <table class="items"><thead><tr><th>Item</th><th class="c-qty">Qty</th><th class="c-rate">Rate (incl.)</th><th class="c-disc" title="Type 50 for ₹50 off, or 10% for percent">Disc ₹/%</th><th class="c-amt num">Amount</th><th class="c-x"></th></tr></thead><tbody id="eItems"></tbody></table>
     <button class="btn sm" id="eAdd" style="margin-top:8px">${ico('plus')} Add item</button>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:14px;align-items:flex-start">
       <div style="flex:1;min-width:220px" class="form">
@@ -414,21 +426,23 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
       <td class="c-name"><input list="prodList" data-k="name" value="${esc(it.name)}" placeholder="Item name or pick from stock">${it.productId ? `<div class="small faint" style="margin-top:2px">${esc(it.unit || '')}${it.hsn ? ' · HSN ' + esc(it.hsn) : ''} · GST ${it.gst}% · In stock: ${st}</div>` : ''}</td>
       <td class="c-qty"><input data-k="qty" inputmode="decimal" value="${it.qty}" placeholder="Qty"></td>
       <td class="c-rate"><input data-k="rate" inputmode="decimal" value="${it.rate}" placeholder="Rate"></td>
-      <td class="c-disc"><input data-k="disc" inputmode="decimal" value="${it.disc || ''}" placeholder="Disc%"></td>
-      <td class="c-amt num" data-amt>${money(num(it.qty) * num(it.rate) * (1 - num(it.disc) / 100))}</td>
+      <td class="c-disc"><input data-k="disc" value="${esc(discText(it))}" placeholder="Disc"></td>
+      <td class="c-amt num" data-amt>${money(lineAmt(it))}</td>
       <td class="c-x"><button class="icon-btn" data-del aria-label="Remove item">${ico('x')}</button></td></tr>`;
     }).join('');
     $$('#eItems tr').forEach(tr => {
       const i = +tr.dataset.i;
       tr.querySelectorAll('input').forEach(inp => {
         inp.oninput = () => {
-          const it = d.items[i]; it[inp.dataset.k] = inp.value;
+          const it = d.items[i];
+          if (inp.dataset.k === 'disc') { const v = inp.value.trim(); it.dt = v.endsWith('%') ? '%' : '₹'; it.disc = num(v.replace('%', '')); }
+          else it[inp.dataset.k] = inp.value;
           if (inp.dataset.k === 'name') {
             const p = live('products').find(p => p.name.toLowerCase() === inp.value.trim().toLowerCase());
             if (p && it.productId !== p.id) { Object.assign(it, { productId: p.id, rate: p.rate, gst: num(p.gst ?? 5), unit: p.unit, hsn: p.hsn }); if (!num(it.qty)) it.qty = 1; drawItems(); const n = $(`#eItems tr[data-i="${i}"] [data-k="qty"]`); n && n.focus(); n && n.select(); return; }
             if (!p && it.productId) { it.productId = ''; }
           }
-          tr.querySelector('[data-amt]').textContent = money(num(it.qty) * num(it.rate) * (1 - num(it.disc) / 100));
+          tr.querySelector('[data-amt]').textContent = money(lineAmt(it));
           drawTotals();
         };
       });
@@ -456,8 +470,9 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
     if ($('#eRecv')) d._recv = $('#eRecv').value; if ($('#eMode')) d._mode = $('#eMode').value; if ($('#eIgst')) d.igst = $('#eIgst').checked;
   };
   $('#eDisc').oninput = () => { d.discount = num($('#eDisc').value); drawTotals(); };
-  $('#gHide').onclick = () => { sync(); d.showGst = false; VIEWS.editor(route.params); };
-  $('#gShow').onclick = () => { sync(); d.showGst = true; VIEWS.editor(route.params); };
+  const setGst = v => { sync(); const auto = d._auto && d.number === nextNumber(kind, d.showGst); d.showGst = v; if (auto) d.number = nextNumber(kind, v); VIEWS.editor(route.params); };
+  $('#gHide').onclick = () => setGst(false);
+  $('#gShow').onclick = () => setGst(true);
   if ($('#eIgst')) $('#eIgst').onchange = () => { d.igst = $('#eIgst').checked; drawTotals(); };
   if (kind === 'credits') $('#eCust').onchange = () => { sync(); VIEWS.editor(route.params); };
   if ($('#eInv')) $('#eInv').onchange = () => {
@@ -475,9 +490,9 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
     d.items = d.items.filter(it => it.name && it.name.trim());
     if (!d.items.length) { d.items.push(blankItem()); drawItems(); return toast('Add at least one item'); }
     if (live(kind).some(x => x.number === d.number && x.id !== d.id)) return toast('This number is already used');
-    d.items.forEach(it => { it.qty = num(it.qty); it.rate = num(it.rate); it.disc = num(it.disc); it.gst = num(it.gst ?? 5); });
+    d.items.forEach(it => { it.qty = num(it.qty); it.rate = num(it.rate); it.disc = num(it.disc); it.dt = it.dt || '%'; it.gst = num(it.gst ?? 5); });
     const recv = num(d._recv), mode = d._mode;
-    const rec = { ...d }; delete rec._key; delete rec._recv; delete rec._mode;
+    const rec = { ...d }; delete rec._key; delete rec._recv; delete rec._mode; delete rec._auto;
     if (!rec.createdAt) rec.createdAt = now();
     upsert(kind, rec);
     if (kind === 'invoices' && rec.fromQuote) { const q = byId('quotations', rec.fromQuote); if (q && q.convertedTo !== rec.id) { q.convertedTo = rec.id; q.convertedNumber = rec.number; upsert('quotations', q); } }
@@ -487,7 +502,9 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
     go(K.detail, { id: rec.id });
   };
 };
-const blankItem = () => ({ name: '', productId: '', qty: 1, rate: '', disc: '', gst: 5, unit: '', hsn: '' });
+const lineAmt = it => { const g = num(it.qty) * num(it.rate); return g - (it.dt === '₹' ? Math.min(num(it.disc), g) : g * num(it.disc) / 100); };
+const discText = it => !num(it.disc) ? '' : it.dt === '₹' ? String(it.disc) : it.disc + '%';
+const blankItem = () => ({ name: '', productId: '', qty: 1, rate: '', disc: '', dt: '%', gst: 5, unit: '', hsn: '' });
 
 // ----- document detail -----
 function docDetail(kind, id) {
@@ -531,7 +548,7 @@ function docDetail(kind, id) {
   $('#dCopy').onclick = () => { draft = null; go('editor', { kind, copyOf: d.id }); };
   if ($('#dPay')) $('#dPay').onclick = () => paymentDialog({ customerId: d.customerId, invoiceId: d.id, amount: bal.inv[d.id].balance || '' });
   if ($('#dConvert')) $('#dConvert').onclick = () => { draft = null; go('editor', { kind: 'invoices', fromQuote: d.id }); };
-  if ($('#dGoInv')) $('#dGoInv').onclick = () => go('invoice', { id: d.convertedTo });
+  if ($('#dGoInv')) $('#dGoInv').onclick = () => go(byId('credits', d.convertedTo) ? 'credit' : 'invoice', { id: d.convertedTo });
   if ($('#dCn')) $('#dCn').onclick = () => { draft = null; go('editor', { kind: 'credits', fromInvoice: d.id }); };
   $$('[data-editpay]').forEach(b => b.onclick = () => paymentDialog(byId('payments', b.dataset.editpay)));
   $$('[data-cn]').forEach(a => a.onclick = e => { e.preventDefault(); go('credit', { id: a.dataset.cn }); });
@@ -565,7 +582,7 @@ function docHTML(kind, d) {
     <div class="d-meta"><div class="bx"><div class="lbl">${kind === 'quotations' ? 'Quotation for' : 'Bill to'}</div><div class="b" style="font-size:14px">${esc(c.name || '')}</div>${c.address || c.village ? `<div style="white-space:pre-line">${esc([c.address, c.village].filter(Boolean).join(', '))}</div>` : ''}${c.phone ? `<div>Ph: ${esc(c.phone)}</div>` : ''}${g && c.gstin ? `<div>GSTIN: ${esc(c.gstin)}</div>` : ''}</div>
     ${g ? `<div class="bx" style="text-align:right"><div class="lbl">Place of supply</div><div>${d.igst ? esc(c.state || 'Other state') : esc(S.state || 'Tamil Nadu (33)')}</div></div>` : ''}</div>
     <table><thead><tr><th style="width:28px">#</th><th>Item</th>${showHsn ? '<th>HSN</th>' : ''}<th class="r">Qty</th><th class="r">Rate</th>${t.lines.some(l => l.disc) ? '<th class="r">Disc</th>' : ''}${g ? '<th class="r">Taxable</th><th class="r">GST</th>' : ''}<th class="r">Amount</th></tr></thead>
-    <tbody>${t.lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.name)}</td>${showHsn ? `<td>${esc(l.hsn || '')}</td>` : ''}<td class="r">${l.qty} ${esc(l.unit || '')}</td><td class="r">${r2(l.rate).toFixed(2)}</td>${t.lines.some(x => x.disc) ? `<td class="r">${l.disc ? l.disc + '%' : ''}</td>` : ''}${g ? `<td class="r">${l.taxable.toFixed(2)}</td><td class="r">${l.gst}%</td>` : ''}<td class="r">${l.amount.toFixed(2)}</td></tr>`).join('')}</tbody></table>
+    <tbody>${t.lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.name)}</td>${showHsn ? `<td>${esc(l.hsn || '')}</td>` : ''}<td class="r">${l.qty} ${esc(l.unit || '')}</td><td class="r">${r2(l.rate).toFixed(2)}</td>${t.lines.some(x => x.disc) ? `<td class="r">${l.disc ? (l.dt === '₹' ? r2(l.disc).toFixed(2) : l.disc + '%') : ''}</td>` : ''}${g ? `<td class="r">${l.taxable.toFixed(2)}</td><td class="r">${l.gst}%</td>` : ''}<td class="r">${l.amount.toFixed(2)}</td></tr>`).join('')}</tbody></table>
     <div class="d-foot">
       <div style="flex:1">
         <div class="words"><span class="lbl">Amount in words</span><br>${amountInWords(t.grand)}</div>
@@ -722,11 +739,13 @@ VIEWS.payments = () => {
 // ----- products / stock -----
 const CATS = ['Drip lateral / Inline', 'Online dripper', 'Filter', 'Venturi / Fertigation', 'Mainline / PVC pipe', 'Sub-main / Flush', 'Fittings & accessories', 'Valves', 'Sprinkler / Rain hose', 'Installation / Service', 'Other'];
 const UNITS = ['Nos', 'Mtr', 'Roll', 'Set', 'Kg', 'Ltr', 'Pkt', 'Job'];
+const allCats = () => [...new Set([...live('products').map(p => p.category).filter(Boolean), ...CATS])];
+const allUnits = () => [...new Set([...live('products').map(p => p.unit).filter(Boolean), ...UNITS])];
 async function productDialog(p = {}) {
   const body = `<div class="form">
     <label class="f full">Item name *<input id="iName" value="${esc(p.name || '')}" placeholder="e.g. Rivulis 16mm Inline Lateral 40cm"></label>
-    <label class="f">Category<select id="iCat">${CATS.map(c => `<option ${p.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-    <label class="f">Unit<select id="iUnit">${UNITS.map(u => `<option ${p.unit === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
+    <label class="f">Category<select id="iCat">${allCats().map(c => `<option ${p.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label class="f">Unit<select id="iUnit">${allUnits().map(u => `<option ${p.unit === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
     <label class="f">Selling rate (incl. GST) *<input id="iRate" inputmode="decimal" value="${p.rate ?? ''}"></label>
     <label class="f">GST %<select id="iGst">${[5, 12, 18, 0].map(g => `<option value="${g}" ${num(p.gst ?? 5) === g ? 'selected' : ''}>${g}%</option>`).join('')}</select></label>
     <label class="f">Purchase rate (optional)<input id="iBuy" inputmode="decimal" value="${p.buy ?? ''}"></label>
@@ -760,7 +779,7 @@ async function stockDialog(pid = '') {
 }
 VIEWS.products = () => {
   setTitle('Stock / Items', `<button class="btn" id="stIn">${ico('plus')}<span class="lbl-t">Stock In</span></button><button class="btn primary" id="prAdd">${ico('plus')}<span class="lbl-t">New Item</span></button>`);
-  view().innerHTML = `<div class="toolbar"><input class="search" id="pq" placeholder="Search items" value="${esc(listState.pq || '')}"><select id="pcat" style="width:auto"><option value="">All categories</option>${CATS.map(c => `<option ${listState.pcat === c ? 'selected' : ''}>${c}</option>`).join('')}</select><div class="chips"><button class="chip ${listState.plow ? 'active' : ''}" id="plow">Low stock</button></div></div><div id="pBody"></div>`;
+  view().innerHTML = `<div class="toolbar"><input class="search" id="pq" placeholder="Search items" value="${esc(listState.pq || '')}"><select id="pcat" style="width:auto"><option value="">All categories</option>${allCats().map(c => `<option ${listState.pcat === c ? 'selected' : ''}>${c}</option>`).join('')}</select><div class="chips"><button class="chip ${listState.plow ? 'active' : ''}" id="plow">Low stock</button></div></div><div id="pBody"></div>`;
   const draw = () => {
     const q = (listState.pq || '').toLowerCase();
     const rows = live('products').filter(p => (!q || (p.name + ' ' + (p.hsn || '')).toLowerCase().includes(q)) && (!listState.pcat || p.category === listState.pcat) && (!listState.plow || (p.track !== false && stockOf(p.id) <= num(p.min)))).sort((a, b) => a.name.localeCompare(b.name));
@@ -919,7 +938,8 @@ VIEWS.settings = () => {
   </div></div>
   <div class="card"><h3>Billing preferences</h3><div class="form">
     <label class="f">Default for new bills<select id="s_defaultGst"><option value="hide" ${S.defaultGst === 'hide' ? 'selected' : ''}>Hide GST (farmer bills)</option><option value="show" ${S.defaultGst === 'show' ? 'selected' : ''}>Show GST (tax invoice)</option></select></label>
-    <label class="f">Invoice prefix<input id="s_prefixInv" value="${esc(S.prefixInv)}"></label>
+    <label class="f">Invoice prefix (non-GST bills)<input id="s_prefixInv" value="${esc(S.prefixInv)}"></label>
+    <label class="f">GST invoice prefix (blank = same)<input id="s_prefixInvGst" value="${esc(S.prefixInvGst || '')}"></label>
     <label class="f">Quotation prefix<input id="s_prefixQuo" value="${esc(S.prefixQuo)}"></label>
     <label class="f">Credit note prefix<input id="s_prefixCn" value="${esc(S.prefixCn)}"></label>
     <label class="check full"><input type="checkbox" id="s_inclusiveNote" ${S.inclusiveNote ? 'checked' : ''}> Print “Rates inclusive of all taxes” on non-GST bills</label>
@@ -946,7 +966,7 @@ VIEWS.settings = () => {
   <div class="card"><h3>Install as an app</h3><p class="small muted" style="margin:0">Android (Chrome): open the menu ⋮ → “Add to Home screen / Install app”. PC (Chrome or Edge): click the install icon in the address bar. After installing, the app opens even without internet.</p></div>
   </div>`;
   const collect = () => {
-    ['name', 'tagline', 'address', 'gstin', 'phone', 'email', 'state', 'upi', 'signatory', 'bank', 'defaultGst', 'prefixInv', 'prefixQuo', 'prefixCn', 'terms', 'quoteTerms'].forEach(k => S[k] = $('#s_' + k).value);
+    ['name', 'tagline', 'address', 'gstin', 'phone', 'email', 'state', 'upi', 'signatory', 'bank', 'defaultGst', 'prefixInv', 'prefixInvGst', 'prefixQuo', 'prefixCn', 'terms', 'quoteTerms'].forEach(k => S[k] = $('#s_' + k).value);
     S.inclusiveNote = $('#s_inclusiveNote').checked; S.showGstinOnNonGst = $('#s_showGstinOnNonGst').checked;
     const ny = { url: $('#y_url').value.trim().replace(/\/$/, ''), key: $('#y_key').value.trim(), email: $('#y_email').value.trim(), password: $('#y_password').value, auto: $('#y_auto').checked };
     if (ny.url !== Y.url || ny.email !== Y.email) { DB.meta.token = null; DB.meta.lastPull = 0; }
@@ -970,10 +990,13 @@ VIEWS.settings = () => {
   $('#bImp').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     try {
-      const d = JSON.parse(await f.text());
+      let d = JSON.parse(await f.text());
+      const old = d.app !== 'pasumai-billing' && isOldBackup(d);
+      if (old) d = convertOldBackup(d);
       if (d.app !== 'pasumai-billing') throw new Error('bad');
-      if (!(await confirmBox('Restore backup', `Restore backup from ${esc(d.exportedAt || '')}? Records in the backup will be merged with this device (newer versions win).`, 'Restore'))) return;
-      mergeIn(d);
+      const cnt = `${(d.customers || []).length} farmers, ${(d.products || []).length} items, ${(d.invoices || []).length} invoices, ${(d.quotations || []).length} quotations, ${(d.credits || []).length} credit notes, ${(d.payments || []).length} payments`;
+      if (!(await confirmBox('Restore backup', (old ? 'Backup from your previous billing app found.<br>' : `Backup from ${esc(d.exportedAt || '')}.<br>`) + `<b>${cnt}</b><br><br>These will be merged with the data on this device. Bill numbers, stock and balances are kept as they are.`, 'Merge data'))) return;
+      mergeIn(d, old);
       KINDS.forEach(k => (d[k] || []).forEach(r => DB.meta.dirty[k + ':' + r.id] = 1));
       persist(); toast('Backup restored'); render();
     } catch (err) { toast('This is not a valid backup file'); }
@@ -984,12 +1007,67 @@ VIEWS.settings = () => {
     KINDS.forEach(k => DB[k] = []); DB.meta.dirty = {}; DB.meta.lastPull = 0; persist(); toast('All data cleared'); go('dashboard');
   };
 };
-function mergeIn(d) {
+function mergeIn(d, forceSettings) {
   KINDS.forEach(k => (d[k] || []).forEach(r => {
     const i = DB[k].findIndex(x => x.id === r.id);
     if (i < 0) DB[k].push(r); else if ((DB[k][i].updatedAt || 0) < (r.updatedAt || 0)) DB[k][i] = r;
   }));
-  if (d.settings && (d.settings.updatedAt || 0) > (DB.settings.updatedAt || 0)) { const keep = DB.settings.sync; DB.settings = { ...DEFAULT_SETTINGS, ...d.settings, sync: keep }; }
+  if (d.settings && (forceSettings || (d.settings.updatedAt || 0) > (DB.settings.updatedAt || 0))) { const keep = DB.settings.sync; DB.settings = { ...DEFAULT_SETTINGS, ...DB.settings, ...d.settings, sync: keep }; if (forceSettings) saveSettings(); }
+}
+// ----- import from the previous billing app's backup format -----
+const isOldBackup = d => d && Array.isArray(d.docs) && Array.isArray(d.products) && Array.isArray(d.customers);
+function convertOldBackup(src) {
+  const t = now();
+  const out = { app: 'pasumai-billing', version: 1, exportedAt: new Date().toISOString(), customers: [], products: [], quotations: [], invoices: [], credits: [], payments: [], stock: [] };
+  const S = src.settings || {};
+  out.settings = { updatedAt: t };
+  [['bizName', 'name'], ['tagline', 'tagline'], ['gstin', 'gstin'], ['phone', 'phone'], ['upi', 'upi'], ['bank', 'bank'], ['signName', 'signatory'], ['terms', 'terms']].forEach(([a, b]) => { if (S[a]) out.settings[b] = S[a]; });
+  if (S.address) out.settings.address = S.address.replace(/, (Theni District)/, ',\n$1');
+  if (src.ui && typeof src.ui.gst === 'boolean') out.settings.defaultGst = src.ui.gst ? 'show' : 'hide';
+  // numbering series used by the old app
+  const docs = src.docs || [];
+  const series = type => { const sk = docs.filter(x => x.type === type && x.sk && String(x.no).startsWith(x.sk + '/')).map(x => x.sk); return sk.length ? sk[sk.length - 1] + '/' : null; };
+  const bos = docs.find(x => x.type === 'invoice' && !x.gst && String(x.no).startsWith((x.sk || '#') + '/'));
+  const gstInv = docs.find(x => x.type === 'invoice' && x.gst && String(x.no).startsWith((x.sk || '#') + '/'));
+  if (bos) out.settings.prefixInv = bos.sk + '/';
+  const gsk = gstInv ? gstInv.sk : (docs.find(x => x.type === 'invoice' && x.gst) || {}).sk;
+  if (gsk) out.settings.prefixInvGst = gsk + '/';
+  if (series('credit')) out.settings.prefixCn = series('credit');
+  if (docs.some(x => x.type === 'quote' && /^QT-/.test(x.no))) out.settings.prefixQuo = 'QT-';
+  (src.customers || []).forEach(c => out.customers.push({ id: c.id, name: c.name || 'Farmer', phone: c.mobile || '', village: c.village || '', address: c.address || '', gstin: c.gstin || '', state: 'Tamil Nadu', opening: 0, updatedAt: t }));
+  const custIds = new Set(out.customers.map(c => c.id));
+  const conv = x => {
+    if (!custIds.has(x.cid) && x.cust) { out.customers.push({ id: x.cid, name: x.cust.name, phone: x.cust.mobile || '', village: x.cust.village || '', gstin: x.cust.gstin || '', state: 'Tamil Nadu', opening: 0, updatedAt: t }); custIds.add(x.cid); }
+    const items = (x.items || []).map(i => ({ name: i.name, productId: i.pid || '', qty: num(i.qty), rate: num(i.rate), disc: num(i.disc), dt: i.dt === '%' ? '%' : '₹', gst: num(i.gst ?? 5), unit: i.unit || '', hsn: i.hsn || '' }));
+    if (num(x.freight)) items.push({ name: 'Freight / Transport charges', productId: '', qty: 1, rate: num(x.freight), disc: 0, dt: '₹', gst: 5, unit: '', hsn: '' });
+    if (num(x.install)) items.push({ name: 'Installation charges', productId: '', qty: 1, rate: num(x.install), disc: 0, dt: '₹', gst: 5, unit: '', hsn: '' });
+    const gross = items.reduce((s, i) => s + lineAmt(i), 0);
+    const od = x.od || {}; const discount = od.t === '%' ? gross * num(od.v) / 100 : num(od.v);
+    const doc = { id: x.id, number: String(x.no || ''), date: x.date, customerId: x.cid, items, discount: r2(discount), showGst: !!x.gst, igst: !!x.igst, notes: x.notes || '', terms: '', createdAt: x.created || t, updatedAt: t };
+    return doc;
+  };
+  docs.forEach(x => {
+    const doc = conv(x);
+    if (x.type === 'invoice') { doc.dueDate = x.valid || ''; doc.terms = S.terms || ''; if (x.fromQuote) doc.fromQuote = x.fromQuote; out.invoices.push(doc); }
+    else if (x.type === 'quote') { doc.validTill = x.valid || ''; if (x.status === 'converted' && x.convertedTo) { doc.convertedTo = x.convertedTo; const tgt = docs.find(y => y.id === x.convertedTo); doc.convertedNumber = tgt ? String(tgt.no) : ''; } out.quotations.push(doc); }
+    else if (x.type === 'credit') { doc.invoiceId = x.refId || ''; doc.reason = x.notes || ''; doc.notes = ''; doc.restock = (src.stockLog || []).some(s => s.type === 'return' && s.ref === x.id); out.credits.push(doc); }
+  });
+  (src.payments || []).forEach(p => {
+    const al = (p.alloc || []).filter(a => num(a.amt) > 0);
+    const base = { customerId: p.cid, date: p.date, mode: p.mode || 'Cash', note: (p.note || '').replace(/^Imported from Invoiceeo\s*/, '').trim(), updatedAt: t };
+    if (!al.length) out.payments.push({ id: p.id, ...base, invoiceId: '', amount: num(p.amt) });
+    else { al.forEach((a, k) => out.payments.push({ id: al.length > 1 ? p.id + '_' + k : p.id, ...base, invoiceId: a.docId, amount: num(a.amt) })); const rest = num(p.amt) - al.reduce((s, a) => s + num(a.amt), 0); if (rest > 0.009) out.payments.push({ id: p.id + '_r', ...base, invoiceId: '', amount: r2(rest) }); }
+  });
+  // stock: keep purchases and manual corrections as history; opening is set so current stock matches exactly
+  (src.stockLog || []).filter(s => s.type === 'purchase' || s.type === 'adjust').forEach(s => out.stock.push({ id: s.id, productId: s.pid, qty: num(s.qty), date: s.date, type: s.type === 'purchase' ? 'in' : (num(s.qty) < 0 ? 'out' : 'in'), note: s.note || '', updatedAt: t }));
+  (src.products || []).forEach(p => {
+    let moves = 0, sold = 0, ret = 0;
+    out.stock.forEach(m => { if (m.productId === p.id) moves += m.qty; });
+    out.invoices.forEach(i => i.items.forEach(it => { if (it.productId === p.id) sold += it.qty; }));
+    out.credits.forEach(c => { if (c.restock) c.items.forEach(it => { if (it.productId === p.id) ret += it.qty; }); });
+    out.products.push({ id: p.id, name: p.name, category: p.cat || 'Other', unit: p.unit || 'Nos', hsn: p.hsn || '', gst: num(p.gst ?? 5), buy: num(p.cost), rate: num(p.price), opening: r2(num(p.stock) - moves + sold - ret), min: num(p.low), track: true, updatedAt: t });
+  });
+  return out;
 }
 function syncHelp() {
   modal('Set up free cloud sync', `<ol style="padding-left:18px;margin:0;line-height:1.6">
