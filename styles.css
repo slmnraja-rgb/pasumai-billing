@@ -234,3 +234,6 @@ table.t tr.click:hover td{background:#f8faf5}
 }
 .dgrid .full{grid-column:1/-1}
 .legend{min-width:160px}
+.badge.old{background:#f3e8d3;color:#7a5200}
+.billtype{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px}
+.billtype .small{flex:1;min-width:220px}
