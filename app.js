@@ -695,7 +695,7 @@ function docHTML(kind, d) {
   return `<div class="doc">
     <div class="d-head">
       ${logoSrc() ? `<img class="d-logo" src="${logoSrc()}" alt="Logo">` : ''}
-      <div class="d-biz"><div class="n">${esc(S.name)}</div>${S.tagline ? `<div class="tg">${esc(S.tagline)}</div>` : ''}<div style="white-space:pre-line">${esc(S.address)}</div><div>${S.phone ? 'Ph: ' + esc(S.phone) : ''}${S.email ? ' · ' + esc(S.email) : ''}</div>${S.gstin && (g || S.showGstinOnNonGst) ? `<div><b>GSTIN: ${esc(S.gstin)}</b></div>` : ''}</div>
+      <div class="d-biz"><div class="n">${esc(S.name)}</div>${S.tagline ? `<div class="tg">${esc(S.tagline)}</div>` : ''}<div class="ad" style="white-space:pre-line">${esc(S.address)}</div><div class="ad">${S.phone ? 'Ph: ' + esc(S.phone) : ''}${S.email ? ' · ' + esc(S.email) : ''}</div>${S.gstin && (g || S.showGstinOnNonGst) ? `<div><b>GSTIN: ${esc(S.gstin)}</b></div>` : ''}</div>
       <div class="d-title"><div class="tt">${title}</div><div>No: <b>${esc(d.number)}</b></div><div>Date: ${fmtDate(d.date)}</div>${d.dueDate ? `<div>Due: ${fmtDate(d.dueDate)}</div>` : ''}${d.validTill ? `<div>Valid till: ${fmtDate(d.validTill)}</div>` : ''}${linkedInv ? `<div>Against: ${esc(linkedInv.number)}</div>` : ''}</div>
     </div>
     <div class="d-meta"><div class="bx"><div class="lbl">${kind === 'quotations' ? 'Quotation for' : 'Bill to'}</div><div class="b" style="font-size:14px">${esc(c.name || '')}</div>${c.address || c.village ? `<div style="white-space:pre-line">${esc([c.address, c.village].filter(Boolean).join(', '))}</div>` : ''}${c.phone ? `<div>Ph: ${esc(c.phone)}</div>` : ''}${g && c.gstin ? `<div>GSTIN: ${esc(c.gstin)}</div>` : ''}</div>
@@ -708,7 +708,7 @@ function docHTML(kind, d) {
         ${d.reason ? `<div class="note"><b>Reason:</b> ${esc(d.reason)}</div>` : ''}
         ${d.notes ? `<div class="note" style="white-space:pre-line"><b>Notes:</b> ${esc(d.notes)}</div>` : ''}
         ${kind !== 'credits' && (S.bank || S.upi) ? `<div class="note" style="white-space:pre-line"><b>Payment details:</b>${S.upi ? '\nUPI: ' + esc(S.upi) : ''}${S.bank ? '\n' + esc(S.bank) : ''}</div>` : ''}
-        ${d.terms ? `<div class="note" style="white-space:pre-line"><b>Terms:</b>\n${esc(d.terms)}</div>` : ''}
+        ${d.terms ? `<div class="note terms" style="white-space:pre-line"><b>Terms &amp; Conditions:</b>\n${esc(d.terms)}</div>` : ''}
       </div>
       <div class="d-tot">
         <div><span>Items total</span><span>${money(t.sub)}</span></div>
