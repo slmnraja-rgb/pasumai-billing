@@ -267,45 +267,154 @@ function render() {
 // ---------- views ----------
 const VIEWS = {};
 
+// ----- dashboard (charts drawn as inline SVG, work offline) -----
+let dashPeriod = 'month';
+function rangeFor(p) {
+  const t = todayISO(), [y, m] = t.split('-').map(Number), pad = n => String(n).padStart(2, '0');
+  const fy = m >= 4 ? y : y - 1;
+  if (p === 'month') return [`${y}-${pad(m)}-01`, t, 'This month'];
+  if (p === 'lastmonth') { const lm = m === 1 ? 12 : m - 1, ly = m === 1 ? y - 1 : y; return [`${ly}-${pad(lm)}-01`, `${ly}-${pad(lm)}-${pad(new Date(ly, lm, 0).getDate())}`, 'Last month']; }
+  if (p === 'fy') return [`${fy}-04-01`, `${fy + 1}-03-31`, `FY ${fy}-${String(fy + 1).slice(2)}`];
+  return ['0000-01-01', '9999-12-31', 'All time'];
+}
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const short = n => { const a = Math.abs(n); return a >= 1e7 ? (n / 1e7).toFixed(1).replace(/\.0$/, '') + 'Cr' : a >= 1e5 ? (n / 1e5).toFixed(1).replace(/\.0$/, '') + 'L' : a >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k' : String(Math.round(n)); };
+const C = { green: '#1f6b3a', leaf: '#5aa469', blue: '#1d5f8a', sky: '#7fb3d5', red: '#c0392b', amber: '#d68910', grey: '#d5dbd0' };
+
+function niceStep(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p; }
+function niceMax(v, ticks = 4) { return niceStep(Math.max(v, 1) / ticks) * ticks; }
+function svgGroupedBars(rows, series) {
+  const W = 560, H = 230, L = 44, B = 26, T = 12, R = 8;
+  const max = niceMax(Math.max(1, ...rows.flatMap(r => series.map(s => r[s.k]))));
+  const iw = W - L - R, ih = H - T - B, gw = iw / rows.length, bw = Math.min(26, (gw - 14) / series.length);
+  let g = '';
+  for (let i = 0; i <= 4; i++) { const y = T + ih - ih * i / 4; g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="#e6eae1"/><text x="${L - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="#7a867c">${short(max * i / 4)}</text>`; }
+  rows.forEach((r, i) => {
+    const x0 = L + gw * i + (gw - bw * series.length - 4 * (series.length - 1)) / 2;
+    series.forEach((s, j) => { const h = ih * r[s.k] / max, x = x0 + j * (bw + 4), y = T + ih - h; g += `<rect x="${x}" y="${y}" width="${bw}" height="${Math.max(h, r[s.k] ? 2 : 0)}" rx="3" fill="${s.c}"><title>${r.label} · ${s.l}: ${money0(r[s.k])}</title></rect>`; });
+    g += `<text x="${L + gw * i + gw / 2}" y="${H - 8}" text-anchor="middle" font-size="11.5" fill="#5f6d62">${r.label}</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Bar chart">${g}</svg>`;
+}
+function svgArea(points, color) {
+  const W = 560, H = 170, L = 44, B = 24, T = 10, R = 10;
+  const max = niceMax(Math.max(1, ...points.map(p => p.v)), 3);
+  const iw = W - L - R, ih = H - T - B, n = points.length;
+  const X = i => L + (n === 1 ? iw / 2 : iw * i / (n - 1)), Y = v => T + ih - ih * v / max;
+  let g = '';
+  for (let i = 0; i <= 3; i++) { const y = T + ih - ih * i / 3; g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="#e6eae1"/><text x="${L - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="#7a867c">${short(max * i / 3)}</text>`; }
+  const line = points.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(p.v).toFixed(1)}`).join('');
+  g += `<defs><linearGradient id="ag" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".35"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>`;
+  g += `<path d="${line}L${X(n - 1)},${T + ih}L${X(0)},${T + ih}Z" fill="url(#ag)"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round"/>`;
+  const step = Math.ceil(n / 7);
+  points.forEach((p, i) => { if (p.v) g += `<circle cx="${X(i)}" cy="${Y(p.v)}" r="3.2" fill="#fff" stroke="${color}" stroke-width="2"><title>${p.label}: ${money0(p.v)}</title></circle>`; if (i % step === 0 || i === n - 1) g += `<text x="${X(i)}" y="${H - 6}" text-anchor="middle" font-size="11" fill="#5f6d62">${p.label}</text>`; });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Sales trend">${g}</svg>`;
+}
+function svgDonut(segs, center, sub) {
+  const tot = segs.reduce((s, x) => s + x.v, 0); const r = 54, cx = 70, cy = 70, sw = 18, circ = 2 * Math.PI * r;
+  let off = 0, g = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#eef1e8" stroke-width="${sw}"/>`;
+  if (tot > 0) segs.forEach(s => { const len = circ * s.v / tot; if (len > 0) g += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${s.c}" stroke-width="${sw}" stroke-dasharray="${len} ${circ - len}" stroke-dashoffset="${-off}" transform="rotate(-90 ${cx} ${cy})"><title>${s.l}: ${money0(s.v)}</title></circle>`; off += len; });
+  g += `<text x="${cx}" y="${cy + 2}" text-anchor="middle" font-size="20" font-weight="700" fill="#1b2a1f">${center}</text><text x="${cx}" y="${cy + 20}" text-anchor="middle" font-size="10.5" fill="#7a867c">${sub}</text>`;
+  const legend = segs.map(s => `<div class="lg"><span class="dot" style="background:${s.c}"></span><span class="lg-l">${s.l}</span><span class="lg-v">${money0(s.v)}${tot ? `<small> · ${Math.round(s.v * 100 / tot)}%</small>` : ''}</span></div>`).join('');
+  return `<div class="donut"><svg viewBox="0 0 140 140" width="140" height="140" role="img" aria-label="Ring chart">${g}</svg><div class="legend">${legend}</div></div>`;
+}
+const hbars = (rows, color, fmt = money0) => { const max = Math.max(1, ...rows.map(r => r.v)); return rows.map(r => `<div class="hb" ${r.attr || ''}><div class="hb-top"><span class="hb-l">${esc(r.l)}</span><span class="hb-v">${fmt(r.v)}</span></div><div class="hb-track"><div class="hb-fill" style="width:${Math.max(2, r.v * 100 / max)}%;background:${color}"></div></div>${r.sub ? `<div class="small faint">${r.sub}</div>` : ''}</div>`).join(''); };
+
 VIEWS.dashboard = () => {
   setTitle('Dashboard', `<button class="btn primary" data-new="invoices">${ico('plus')}<span class="lbl-t">New Invoice</span></button>`);
   const bal = balances();
-  const m = todayISO().slice(0, 7);
-  const invM = live('invoices').filter(i => i.date.startsWith(m));
-  const salesM = invM.reduce((s, i) => s + docTotal(i), 0) - live('credits').filter(c => c.date.startsWith(m)).reduce((s, c) => s + docTotal(c), 0);
-  const recvM = live('payments').filter(p => p.date.startsWith(m)).reduce((s, p) => s + num(p.amount), 0);
-  const pending = Object.values(bal.cust).reduce((s, c) => s + Math.max(c.balance, 0), 0);
-  const today = live('invoices').filter(i => i.date === todayISO()).reduce((s, i) => s + docTotal(i), 0);
-  const low = live('products').filter(p => p.track !== false && stockOf(p.id) <= num(p.min));
-  const recent = live('invoices').sort((a, b) => (b.date + b.number).localeCompare(a.date + a.number)).slice(0, 6);
-  const openQ = live('quotations').filter(q => !q.convertedTo).length;
-  const topDue = live('customers').map(c => ({ c, b: bal.cust[c.id]?.balance || 0 })).filter(x => x.b > 0.5).sort((a, b) => b.b - a.b).slice(0, 6);
+  const [from, to, plabel] = rangeFor(dashPeriod);
+  const inR = d => d >= from && d <= to;
+  const invs = live('invoices').filter(i => inR(i.date));
+  const sales = invs.reduce((s, i) => s + docTotal(i), 0);
+  const cnAmt = live('credits').filter(c => inR(c.date)).reduce((s, c) => s + docTotal(c), 0);
+  const recv = live('payments').filter(p => inR(p.date)).reduce((s, p) => s + num(p.amount), 0);
+  const pendingAll = Object.values(bal.cust).reduce((s, c) => s + Math.max(c.balance, 0), 0);
+  const dueFarmers = Object.values(bal.cust).filter(c => c.balance > 0.5).length;
+  const openQs = live('quotations').filter(q => !q.convertedTo);
+  const openQv = openQs.reduce((s, q) => s + docTotal(q), 0);
+  const allQ = live('quotations').filter(q => inR(q.date)); const convRate = allQ.length ? Math.round(allQ.filter(q => q.convertedTo).length * 100 / allQ.length) : 0;
+  const todaySales = live('invoices').filter(i => i.date === todayISO()).reduce((s, i) => s + docTotal(i), 0);
   const empty = !live('invoices').length && !live('products').length && !live('customers').length;
 
+  // collection status of bills in period
+  let pPaid = 0, pCredit = 0, pBal = 0;
+  invs.forEach(i => { const b = bal.inv[i.id]; pPaid += b.paid; pCredit += b.credit; pBal += b.balance; });
+  const collPct = sales ? Math.round((pPaid + pCredit) * 100 / sales) : 0;
+  // GST split
+  const gstV = invs.filter(i => i.showGst).reduce((s, i) => s + docTotal(i), 0), nonV = sales - gstV;
+  const gstIncl = invs.reduce((s, i) => s + calcDoc(i).tax, 0);
+  // 6-month bars
+  const now0 = new Date(todayISO() + 'T00:00:00'); const months = [];
+  for (let k = 5; k >= 0; k--) { const d = new Date(now0.getFullYear(), now0.getMonth() - k, 1); months.push({ key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, label: MON[d.getMonth()], s: 0, r: 0 }); }
+  live('invoices').forEach(i => { const m = months.find(x => i.date.startsWith(x.key)); if (m) m.s += docTotal(i); });
+  live('payments').forEach(p => { const m = months.find(x => p.date.startsWith(x.key)); if (m) m.r += num(p.amount); });
+  // trend
+  let trend = [];
+  if (dashPeriod === 'month' || dashPeriod === 'lastmonth') {
+    const last = dashPeriod === 'month' ? +todayISO().slice(8, 10) : +to.slice(8, 10);
+    for (let dd = 1; dd <= last; dd++) { const key = from.slice(0, 8) + String(dd).padStart(2, '0'); trend.push({ label: String(dd), v: invs.filter(i => i.date === key).reduce((s, i) => s + docTotal(i), 0) }); }
+  } else {
+    const keys = [...new Set(invs.map(i => i.date.slice(0, 7)))].sort();
+    if (dashPeriod === 'fy') { keys.length = 0; for (let k = 0; k < 12; k++) { const d = new Date(+from.slice(0, 4), 3 + k, 1); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; if (key <= todayISO().slice(0, 7)) keys.push(key); } }
+    trend = keys.map(k => ({ label: MON[+k.slice(5) - 1], v: invs.filter(i => i.date.startsWith(k)).reduce((s, i) => s + docTotal(i), 0) }));
+  }
+  // top items
+  const itm = {};
+  invs.forEach(i => { const c = calcDoc(i); const f = c.sub ? (c.sub - c.extra) / c.sub : 1; c.lines.forEach(l => { if (!l.productId && /freight|transport|install/i.test(l.name)) return; const k = l.productId || l.name; itm[k] = itm[k] || { l: l.name, v: 0, q: 0, u: l.unit }; itm[k].v += l.amount * f; itm[k].q += l.qty; }); });
+  const topItems = Object.values(itm).sort((a, b) => b.v - a.v).slice(0, 6).map(x => ({ ...x, sub: `${r2(x.q)} ${esc(x.u || '')} sold` }));
+  // top dues
+  const dues = live('customers').map(c => ({ c, b: bal.cust[c.id].balance })).filter(x => x.b > 0.5).sort((a, b) => b.b - a.b).slice(0, 6)
+    .map(x => ({ l: x.c.name, v: x.b, sub: esc(x.c.village || ''), attr: `data-open-cust="${x.c.id}" style="cursor:pointer"` }));
+  // stock health
+  const tracked = live('products').filter(p => p.track !== false);
+  const out = tracked.filter(p => stockOf(p.id) <= 0), low = tracked.filter(p => { const s = stockOf(p.id); return s > 0 && s <= num(p.min); });
+  const ok = tracked.length - out.length - low.length;
+  const stockVal = tracked.reduce((s, p) => s + Math.max(stockOf(p.id), 0) * num(p.buy || p.rate), 0);
+  const recent = live('invoices').sort((a, b) => (b.date + b.number).localeCompare(a.date + a.number)).slice(0, 5);
+  const hr = new Date().getHours(); const greet = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+  const longDate = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
   view().innerHTML = `
-  ${empty ? `<div class="card" style="margin-bottom:14px"><h3>Welcome to your billing app</h3><p class="muted" style="margin:0 0 10px">Start by adding your Rivulis items under Stock, then your farmers. Your business details are already filled in under Settings. You can also load sample data to try things out and clear it later.</p><div class="btn-row"><button class="btn primary" data-go2="products">Add items</button><button class="btn" data-go2="customers">Add farmers</button><button class="btn" id="demoBtn">Load sample data</button></div></div>` : ''}
-  <div class="grid kpis">
-    <div class="card kpi"><div class="lbl">Sales this month</div><div class="val">${money0(salesM)}</div><div class="sub">${invM.length} invoices</div></div>
-    <div class="card kpi"><div class="lbl">Received this month</div><div class="val">${money0(recvM)}</div><div class="sub">Today's sales ${money0(today)}</div></div>
-    <div class="card kpi"><div class="lbl">Pending from farmers</div><div class="val" style="color:var(--bad)">${money0(pending)}</div><div class="sub">${topDue.length ? Object.values(bal.cust).filter(c => c.balance > 0.5).length + ' farmers' : 'All clear'}</div></div>
-    <div class="card kpi"><div class="lbl">Open quotations</div><div class="val">${openQ}</div><div class="sub">${low.length} items low on stock</div></div>
+  ${empty ? `<div class="card" style="margin-bottom:14px"><h3>Welcome to your billing app</h3><p class="muted" style="margin:0 0 10px">Add your items and farmers, or restore a backup from Settings. You can also load sample data to try things out.</p><div class="btn-row"><button class="btn primary" data-go2="products">Add items</button><button class="btn" data-go2="settings">Restore backup</button><button class="btn" id="demoBtn">Load sample data</button></div></div>` : ''}
+  <div class="hero">
+    <div class="hero-top"><div><div class="hero-greet">${greet} · ${esc(longDate)}</div><div class="hero-name">${esc(DB.settings.name)}</div></div>
+      <div class="hero-chips">${[['month', 'This month'], ['lastmonth', 'Last month'], ['fy', 'This FY'], ['all', 'All time']].map(([k, l]) => `<button class="hchip ${dashPeriod === k ? 'on' : ''}" data-dp="${k}">${l}</button>`).join('')}</div></div>
+    <div class="hero-stats">
+      <div><div class="hs-l">Sales · ${esc(plabel)}</div><div class="hs-v">${money0(sales - cnAmt)}</div><div class="hs-s">${invs.length} bills${cnAmt ? ' · after ' + money0(cnAmt) + ' credit notes' : ''}</div></div>
+      <div><div class="hs-l">Collected</div><div class="hs-v">${money0(recv)}</div><div class="hs-s">Today's sales ${money0(todaySales)}</div></div>
+      <div><div class="hs-l">Pending from farmers</div><div class="hs-v warn">${money0(pendingAll)}</div><div class="hs-s">${dueFarmers} farmer${dueFarmers === 1 ? '' : 's'} · all time</div></div>
+    </div>
+    <div class="hero-actions"><button class="hbtn" data-new="invoices">${ico('plus')} Invoice</button><button class="hbtn" data-new="quotations">${ico('plus')} Quotation</button><button class="hbtn" id="dashPay">${ico('plus')} Payment</button><button class="hbtn" id="dashStock">${ico('plus')} Stock in</button><button class="hbtn" data-new="credits">${ico('plus')} Credit note</button></div>
   </div>
-  <div class="btn-row" style="margin:14px 0">
-    <button class="btn" data-new="quotations">${ico('plus')} Quotation</button>
-    <button class="btn" data-new="credits">${ico('plus')} Credit note</button>
-    <button class="btn" id="dashPay">${ico('plus')} Record payment</button>
-    <button class="btn" id="dashStock">${ico('plus')} Stock in</button>
+
+  <div class="grid kpis mini">
+    <div class="card kpi"><div class="lbl">Average bill</div><div class="val">${money0(invs.length ? sales / invs.length : 0)}</div><div class="sub">${esc(plabel)}</div></div>
+    <div class="card kpi"><div class="lbl">Open quotations</div><div class="val">${openQs.length}</div><div class="sub">Worth ${money0(openQv)}</div></div>
+    <div class="card kpi"><div class="lbl">Quote → invoice</div><div class="val">${convRate}%</div><div class="sub">${allQ.length} quotes in period</div></div>
+    <div class="card kpi"><div class="lbl">Stock value</div><div class="val">${money0(stockVal)}</div><div class="sub">${tracked.length} items</div></div>
   </div>
-  <div class="grid two">
-    <div class="card"><h3>Recent invoices</h3>${recent.length ? recent.map(i => `<div class="list-row click" data-open-inv="${i.id}" style="cursor:pointer"><div><div class="b">${esc(custName(i.customerId))}</div><div class="small muted">${esc(i.number)} · ${fmtDate(i.date)}</div></div><div style="text-align:right"><div class="b num">${money(docTotal(i))}</div><span class="badge ${invStatus(i, bal)}">${STATUS_LBL[invStatus(i, bal)]}</span></div></div>`).join('') : '<div class="muted small">No invoices yet.</div>'}</div>
-    <div class="card"><h3>Pending payments</h3>${topDue.length ? topDue.map(x => `<div class="list-row" style="cursor:pointer" data-open-cust="${x.c.id}"><div><div class="b">${esc(x.c.name)}</div><div class="small muted">${esc(x.c.village || '')} ${esc(x.c.phone || '')}</div></div><div class="b num" style="color:var(--bad)">${money(x.b)}</div></div>`).join('') : '<div class="muted small">No pending payments.</div>'}</div>
-    <div class="card"><h3>Low stock</h3>${low.length ? low.slice(0, 8).map(p => `<div class="list-row" style="cursor:pointer" data-open-prod="${p.id}"><div>${esc(p.name)}</div><span class="badge low">${stockOf(p.id)} ${esc(p.unit || '')}</span></div>`).join('') : '<div class="muted small">All items above minimum stock.</div>'}</div>
+
+  <div class="dgrid">
+    <div class="card span2"><div class="ch-h"><h3>Sales vs collection · last 6 months</h3><div class="keys"><span><i style="background:${C.green}"></i>Sales</span><span><i style="background:${C.sky}"></i>Collected</span></div></div>${svgGroupedBars(months, [{ k: 's', l: 'Sales', c: C.green }, { k: 'r', l: 'Collected', c: C.sky }])}</div>
+    <div class="card"><h3>Collection status · ${esc(plabel)}</h3>${svgDonut([{ l: 'Received', v: pPaid, c: C.leaf }, { l: 'Credit notes', v: pCredit, c: C.amber }, { l: 'Pending', v: pBal, c: C.red }], collPct + '%', 'collected')}</div>
+    <div class="card span2"><div class="ch-h"><h3>Sales trend · ${esc(plabel)}</h3><span class="small muted">${dashPeriod === 'month' || dashPeriod === 'lastmonth' ? 'Day-wise' : 'Month-wise'}</span></div>${trend.length && trend.some(p => p.v) ? svgArea(trend, C.green) : '<div class="empty small">No sales in this period yet.</div>'}</div>
+    <div class="card"><h3>GST vs non-GST bills</h3>${svgDonut([{ l: 'GST bills', v: gstV, c: C.blue }, { l: 'Non-GST bills', v: nonV, c: C.grey }], String(invs.length), 'bills')}<div class="small muted" style="margin-top:8px">GST included in all sales: <b>${money0(gstIncl)}</b></div></div>
+    <div class="card"><div class="ch-h"><h3>Top selling items</h3><button class="btn sm" data-go2="reports">Reports</button></div>${topItems.length ? hbars(topItems, C.green) : '<div class="small muted">No sales in this period.</div>'}</div>
+    <div class="card"><div class="ch-h"><h3>Highest pending dues</h3><button class="btn sm" data-go2="payments">All</button></div>${dues.length ? hbars(dues, C.red) : '<div class="small muted">No pending payments. Well done.</div>'}</div>
+    <div class="card"><div class="ch-h"><h3>Stock health</h3><button class="btn sm" data-go2="products">Stock</button></div>
+      <div class="seg-bar">${tracked.length ? [[ok, C.leaf, 'In stock'], [low.length, C.amber, 'Low'], [out.length, C.red, 'Out']].map(([v, c, l]) => v ? `<div style="flex:${v};background:${c}" title="${l}: ${v}"></div>` : '').join('') : '<div style="flex:1;background:#eef1e8"></div>'}</div>
+      <div class="keys" style="margin:8px 0 6px"><span><i style="background:${C.leaf}"></i>In stock ${ok}</span><span><i style="background:${C.amber}"></i>Low ${low.length}</span><span><i style="background:${C.red}"></i>Out ${out.length}</span></div>
+      ${[...out, ...low].slice(0, 5).map(p => `<div class="list-row" style="cursor:pointer;padding:7px 0" data-open-prod="${p.id}"><span class="small">${esc(p.name)}</span><span class="badge low">${stockOf(p.id)} ${esc(p.unit || '')}</span></div>`).join('')}
+    </div>
+    <div class="card full"><div class="ch-h"><h3>Recent invoices</h3><button class="btn sm" data-go2="invoices">All</button></div>${recent.length ? recent.map(i => { const st = invStatus(i, bal); return `<div class="list-row" data-open-inv="${i.id}" style="cursor:pointer"><div style="display:flex;gap:10px;align-items:center;min-width:0"><span class="avatar">${esc((custName(i.customerId) || '?').trim().charAt(0).toUpperCase())}</span><div style="min-width:0"><div class="b">${esc(custName(i.customerId))}</div><div class="small muted">${esc(i.number)} · ${fmtDate(i.date)}</div></div></div><div style="text-align:right"><div class="b num">${money(docTotal(i))}</div><span class="badge ${st}">${STATUS_LBL[st]}</span></div></div>`; }).join('') : '<div class="muted small">No invoices yet.</div>'}</div>
   </div>`;
   bindCommon();
   const d = $('#demoBtn'); if (d) d.onclick = loadDemo;
   $('#dashPay').onclick = () => paymentDialog({});
   $('#dashStock').onclick = () => stockDialog();
   $$('[data-go2]').forEach(b => b.onclick = () => go(b.dataset.go2));
+  $$('[data-dp]').forEach(b => b.onclick = () => { dashPeriod = b.dataset.dp; render(); });
 };
 
 function bindCommon() {
