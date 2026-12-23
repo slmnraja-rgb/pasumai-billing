@@ -53,6 +53,7 @@ const ico = (k, sw = 2) => `<svg viewBox="0 0 24 24" fill="none" stroke="current
 
 // ---------- data ----------
 const KINDS = ['customers', 'products', 'quotations', 'invoices', 'credits', 'payments', 'stock'];
+function logoSrc() { const l = DB.settings.logo; return l === 'none' ? '' : (l || window.PAT_LOGO || ''); }
 const DEFAULT_SETTINGS = {
   name: 'Pasumai Agri Tech',
   tagline: 'Authorised Dealer of Rivulis Irrigation India Private Limited',
@@ -693,7 +694,7 @@ function docHTML(kind, d) {
   const linkedInv = kind === 'credits' && d.invoiceId ? byId('invoices', d.invoiceId) : null;
   return `<div class="doc">
     <div class="d-head">
-      ${S.logo ? `<img class="d-logo" src="${S.logo}" alt="">` : ''}
+      ${logoSrc() ? `<img class="d-logo" src="${logoSrc()}" alt="Logo">` : ''}
       <div class="d-biz"><div class="n">${esc(S.name)}</div>${S.tagline ? `<div class="tg">${esc(S.tagline)}</div>` : ''}<div style="white-space:pre-line">${esc(S.address)}</div><div>${S.phone ? 'Ph: ' + esc(S.phone) : ''}${S.email ? ' · ' + esc(S.email) : ''}</div>${S.gstin && (g || S.showGstinOnNonGst) ? `<div><b>GSTIN: ${esc(S.gstin)}</b></div>` : ''}</div>
       <div class="d-title"><div class="tt">${title}</div><div>No: <b>${esc(d.number)}</b></div><div>Date: ${fmtDate(d.date)}</div>${d.dueDate ? `<div>Due: ${fmtDate(d.dueDate)}</div>` : ''}${d.validTill ? `<div>Valid till: ${fmtDate(d.validTill)}</div>` : ''}${linkedInv ? `<div>Against: ${esc(linkedInv.number)}</div>` : ''}</div>
     </div>
@@ -1052,7 +1053,7 @@ VIEWS.settings = () => {
     <label class="f">UPI ID<input id="s_upi" value="${esc(S.upi)}" placeholder="name@okaxis"></label>
     <label class="f">Authorised signatory name<input id="s_signatory" value="${esc(S.signatory)}"></label>
     <label class="f full">Bank details (printed on bills)<textarea id="s_bank" placeholder="A/c name, A/c no, IFSC, Bank">${esc(S.bank)}</textarea></label>
-    <label class="f full">Logo (optional)<div style="display:flex;gap:10px;align-items:center;margin-top:4px">${S.logo ? `<img src="${S.logo}" style="height:48px;border:1px solid var(--border);border-radius:6px">` : ''}<input type="file" id="s_logo" accept="image/*" style="max-width:260px">${S.logo ? '<button class="btn sm" id="s_logo_rm">Remove</button>' : ''}</div></label>
+    <label class="f full">Logo (optional)<div style="display:flex;gap:10px;align-items:center;margin-top:4px">${logoSrc() ? `<img src="${logoSrc()}" style="height:64px;border:1px solid var(--border);border-radius:6px">` : ''}<input type="file" id="s_logo" accept="image/*" style="max-width:260px">${logoSrc() ? '<button class="btn sm" id="s_logo_rm">Remove</button>' : ''}</div></label>
   </div></div>
   <div class="card"><h3>Billing preferences</h3><div class="form">
     <label class="f">Default for new bills<select id="s_defaultGst"><option value="hide" ${S.defaultGst === 'hide' ? 'selected' : ''}>Hide GST (farmer bills)</option><option value="show" ${S.defaultGst === 'show' ? 'selected' : ''}>Show GST (tax invoice)</option></select></label>
@@ -1099,7 +1100,7 @@ VIEWS.settings = () => {
     rd.onload = () => { img.onload = () => { const c = document.createElement('canvas'); const sc = Math.min(1, 240 / Math.max(img.width, img.height)); c.width = img.width * sc; c.height = img.height * sc; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); collect(); S.logo = c.toDataURL('image/png'); saveSettings(); render(); }; img.src = rd.result; };
     rd.readAsDataURL(f);
   };
-  if ($('#s_logo_rm')) $('#s_logo_rm').onclick = () => { collect(); S.logo = ''; saveSettings(); render(); };
+  if ($('#s_logo_rm')) $('#s_logo_rm').onclick = () => { collect(); S.logo = 'none'; saveSettings(); render(); };
   $('#ySync').onclick = async () => { collect(); await syncNow(true); render(); };
   $('#syncHelp').onclick = e => { e.preventDefault(); syncHelp(); };
   $('#bExp').onclick = () => {
