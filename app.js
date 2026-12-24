@@ -53,7 +53,6 @@ const ico = (k, sw = 2) => `<svg viewBox="0 0 24 24" fill="none" stroke="current
 
 // ---------- data ----------
 const KINDS = ['customers', 'products', 'quotations', 'invoices', 'credits', 'payments', 'stock'];
-function logoSrc() { const l = DB.settings.logo; return l === 'none' ? '' : (l || window.PAT_LOGO || ''); }
 const DEFAULT_SETTINGS = {
   name: 'Pasumai Agri Tech',
   tagline: 'Authorised Dealer of Rivulis Irrigation India Private Limited',
@@ -61,7 +60,7 @@ const DEFAULT_SETTINGS = {
   gstin: '33BDIPR5193K1Z1', phone: '7010382793', email: '', state: 'Tamil Nadu (33)',
   upi: '', bank: '', signatory: '', logo: '',
   defaultGst: 'hide', showGstinOnNonGst: false, inclusiveNote: true,
-  prefixInv: 'INV-', prefixInvGst: '', prefixOld: 'OLD-', prefixQuo: 'QT-', prefixCn: 'CN-',
+  prefixInv: 'INV-', prefixQuo: 'QT-', prefixCn: 'CN-',
   terms: 'Goods once sold cannot be taken back.\nSubject to Theni jurisdiction.',
   quoteTerms: 'Quotation valid for 15 days.\nInstallation charges extra unless mentioned.',
   sync: { url: '', key: '', email: '', password: '', auto: true },
@@ -71,48 +70,9 @@ let DB = { settings: { ...DEFAULT_SETTINGS }, meta: { dirty: {}, lastPull: 0, to
 KINDS.forEach(k => DB[k] = []);
 let storageOK = true;
 
-const idb = {
-  db: null,
-  open() {
-    return new Promise((res, rej) => {
-      try {
-        const r = indexedDB.open('pasumai-billing', 1);
-        r.onupgradeneeded = () => r.result.createObjectStore('kv');
-        r.onsuccess = () => { this.db = r.result; res(); };
-        r.onerror = () => rej(r.error);
-      } catch (e) { rej(e); }
-    });
-  },
-  get(k) { return new Promise((res, rej) => { const t = this.db.transaction('kv').objectStore('kv').get(k); t.onsuccess = () => res(t.result); t.onerror = () => rej(t.error); }); },
-  set(k, v) { return new Promise((res, rej) => { const t = this.db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); },
-};
-async function loadDB() {
-  try {
-    await idb.open();
-    const saved = await idb.get('db');
-    if (saved) {
-      DB = saved;
-      KINDS.forEach(k => DB[k] = DB[k] || []);
-      DB.settings = { ...DEFAULT_SETTINGS, ...DB.settings, sync: { ...DEFAULT_SETTINGS.sync, ...(DB.settings.sync || {}) } };
-      DB.meta = DB.meta || { dirty: {}, lastPull: 0 };
-      DB.meta.dirty = DB.meta.dirty || {};
-    }
-  } catch (e) {
-    try {
-      const s = localStorage.getItem('pasumai-db');
-      if (s) DB = JSON.parse(s);
-    } catch (e2) { storageOK = false; }
-  }
-}
-let saveTimer;
-function persist() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try { if (idb.db) await idb.set('db', DB); else localStorage.setItem('pasumai-db', JSON.stringify(DB)); }
-    catch (e) { storageOK = false; renderBanner(); }
-  }, 150);
-  scheduleSync();
-}
+const idb = { db: null };
+async function loadDB() { storageOK = false; }
+function persist() { scheduleSync(); }
 const live = k => DB[k].filter(x => !x.deleted);
 const byId = (k, id) => DB[k].find(x => x.id === id && !x.deleted);
 function upsert(kind, rec) {
@@ -132,23 +92,11 @@ function remove(kind, id) {
 }
 function saveSettings() { DB.settings.updatedAt = now(); DB.meta.dirty['settings:settings'] = 1; persist(); }
 
-function prefixFor(kind, gst) {
-  const S = DB.settings;
-  if (kind === 'invoices') return (gst && S.prefixInvGst) ? S.prefixInvGst : S.prefixInv;
-  return kind === 'quotations' ? S.prefixQuo : S.prefixCn;
-}
-function nextNumber(kind, gst, old) {
-  if (gst === undefined) gst = DB.settings.defaultGst === 'show';
-  const pref = (old ? (DB.settings.prefixOld || 'OLD-') : prefixFor(kind, gst)) || '';
-  let max = 0, pad = 4;
-  DB[kind].forEach(d => {
-    if (!!d.oldBill !== !!old) return;
-    const n = String(d.number || '');
-    if (!n.startsWith(pref)) return;
-    const m = n.slice(pref.length).match(/^(\d+)$/);
-    if (m) { max = Math.max(max, parseInt(m[1], 10)); pad = Math.max(pad, m[1].length); }
-  });
-  return pref + String(max + 1).padStart(pad, '0');
+function nextNumber(kind) {
+  const pref = kind === 'invoices' ? DB.settings.prefixInv : kind === 'quotations' ? DB.settings.prefixQuo : DB.settings.prefixCn;
+  let max = 0;
+  DB[kind].forEach(d => { const m = String(d.number || '').match(/(\d+)\s*$/); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+  return pref + String(max + 1).padStart(4, '0');
 }
 
 // ---------- calculations ----------
@@ -157,7 +105,7 @@ function calcDoc(doc) {
   const lines = (doc.items || []).map(it => {
     const qty = num(it.qty), rate = num(it.rate), g = num(it.gst ?? 5);
     const gross = qty * rate;
-    const disc = it.dt === '₹' ? Math.min(num(it.disc), gross) : gross * num(it.disc) / 100;
+    const disc = gross * num(it.disc) / 100;
     const amt = gross - disc;
     const tx = amt / (1 + g / 100);
     sub += amt; taxable += tx; tax += amt - tx;
@@ -166,9 +114,11 @@ function calcDoc(doc) {
   const extra = Math.min(num(doc.discount), sub);
   const factor = sub ? (sub - extra) / sub : 1;
   taxable *= factor; tax *= factor;
-  const total = sub - extra;
+  const charges = { freight: num(doc.freight), installation: num(doc.installation), other: num(doc.other) };
+  const chargesTotal = charges.freight + charges.installation + charges.other;
+  const total = sub - extra + chargesTotal;
   const rounded = Math.round(total);
-  return { lines, sub, extra, taxable, tax, total, roundOff: rounded - total, grand: rounded };
+  return { lines, sub, extra, taxable, tax, charges, chargesTotal, total, roundOff: rounded - total, grand: rounded };
 }
 const docTotal = d => calcDoc(d).grand;
 
@@ -202,7 +152,7 @@ function stockOf(pid) {
   const p = byId('products', pid); if (!p) return 0;
   let s = num(p.opening);
   live('stock').forEach(m => { if (m.productId === pid) s += num(m.qty); });
-  live('invoices').forEach(i => { if (!i.oldBill) (i.items || []).forEach(it => { if (it.productId === pid) s -= num(it.qty); }); });
+  live('invoices').forEach(i => (i.items || []).forEach(it => { if (it.productId === pid) s -= num(it.qty); }));
   live('credits').forEach(c => { if (c.restock) (c.items || []).forEach(it => { if (it.productId === pid) s += num(it.qty); }); });
   return r2(s);
 }
@@ -255,7 +205,7 @@ const baseView = () => ({ invoice: 'invoices', quotation: 'quotations', credit: 
 
 function renderBanner() {
   const b = $('#banner');
-  if (!storageOK) b.innerHTML = `<div class="banner">This preview window blocks saving on the device, so data will be lost when you close it. Open the published link or the downloaded file to save data permanently.</div>`;
+  if (!storageOK) b.innerHTML = `<div class="banner">Demo preview: data here is not saved. Use the downloadable app (hosted free on Netlify) for real billing, where everything is saved on your device and works offline.</div>`;
   else b.innerHTML = '';
 }
 
@@ -269,159 +219,49 @@ function render() {
 // ---------- views ----------
 const VIEWS = {};
 
-// ----- dashboard (charts drawn as inline SVG, work offline) -----
-let dashPeriod = 'month';
-function rangeFor(p) {
-  const t = todayISO(), [y, m] = t.split('-').map(Number), pad = n => String(n).padStart(2, '0');
-  const fy = m >= 4 ? y : y - 1;
-  if (p === 'month') return [`${y}-${pad(m)}-01`, t, 'This month'];
-  if (p === 'lastmonth') { const lm = m === 1 ? 12 : m - 1, ly = m === 1 ? y - 1 : y; return [`${ly}-${pad(lm)}-01`, `${ly}-${pad(lm)}-${pad(new Date(ly, lm, 0).getDate())}`, 'Last month']; }
-  if (p === 'fy') return [`${fy}-04-01`, `${fy + 1}-03-31`, `FY ${fy}-${String(fy + 1).slice(2)}`];
-  return ['0000-01-01', '9999-12-31', 'All time'];
-}
-const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const short = n => { const a = Math.abs(n); return a >= 1e7 ? (n / 1e7).toFixed(1).replace(/\.0$/, '') + 'Cr' : a >= 1e5 ? (n / 1e5).toFixed(1).replace(/\.0$/, '') + 'L' : a >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k' : String(Math.round(n)); };
-const C = { green: '#1f6b3a', leaf: '#5aa469', blue: '#1d5f8a', sky: '#7fb3d5', red: '#c0392b', amber: '#d68910', grey: '#d5dbd0' };
-
-function niceStep(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p; }
-function niceMax(v, ticks = 4) { return niceStep(Math.max(v, 1) / ticks) * ticks; }
-function svgGroupedBars(rows, series) {
-  const W = 560, H = 230, L = 44, B = 26, T = 12, R = 8;
-  const max = niceMax(Math.max(1, ...rows.flatMap(r => series.map(s => r[s.k]))));
-  const iw = W - L - R, ih = H - T - B, gw = iw / rows.length, bw = Math.min(26, (gw - 14) / series.length);
-  let g = '';
-  for (let i = 0; i <= 4; i++) { const y = T + ih - ih * i / 4; g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="#e6eae1"/><text x="${L - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="#7a867c">${short(max * i / 4)}</text>`; }
-  rows.forEach((r, i) => {
-    const x0 = L + gw * i + (gw - bw * series.length - 4 * (series.length - 1)) / 2;
-    series.forEach((s, j) => { const h = ih * r[s.k] / max, x = x0 + j * (bw + 4), y = T + ih - h; g += `<rect x="${x}" y="${y}" width="${bw}" height="${Math.max(h, r[s.k] ? 2 : 0)}" rx="3" fill="${s.c}"><title>${r.label} · ${s.l}: ${money0(r[s.k])}</title></rect>`; });
-    g += `<text x="${L + gw * i + gw / 2}" y="${H - 8}" text-anchor="middle" font-size="11.5" fill="#5f6d62">${r.label}</text>`;
-  });
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Bar chart">${g}</svg>`;
-}
-function svgArea(points, color) {
-  const W = 560, H = 170, L = 44, B = 24, T = 10, R = 10;
-  const max = niceMax(Math.max(1, ...points.map(p => p.v)), 3);
-  const iw = W - L - R, ih = H - T - B, n = points.length;
-  const X = i => L + (n === 1 ? iw / 2 : iw * i / (n - 1)), Y = v => T + ih - ih * v / max;
-  let g = '';
-  for (let i = 0; i <= 3; i++) { const y = T + ih - ih * i / 3; g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="#e6eae1"/><text x="${L - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="#7a867c">${short(max * i / 3)}</text>`; }
-  const line = points.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(p.v).toFixed(1)}`).join('');
-  g += `<defs><linearGradient id="ag" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".35"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>`;
-  g += `<path d="${line}L${X(n - 1)},${T + ih}L${X(0)},${T + ih}Z" fill="url(#ag)"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round"/>`;
-  const step = Math.ceil(n / 7);
-  points.forEach((p, i) => { if (p.v) g += `<circle cx="${X(i)}" cy="${Y(p.v)}" r="3.2" fill="#fff" stroke="${color}" stroke-width="2"><title>${p.label}: ${money0(p.v)}</title></circle>`; if (i % step === 0 || i === n - 1) g += `<text x="${X(i)}" y="${H - 6}" text-anchor="middle" font-size="11" fill="#5f6d62">${p.label}</text>`; });
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Sales trend">${g}</svg>`;
-}
-function svgDonut(segs, center, sub) {
-  const tot = segs.reduce((s, x) => s + x.v, 0); const r = 54, cx = 70, cy = 70, sw = 18, circ = 2 * Math.PI * r;
-  let off = 0, g = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#eef1e8" stroke-width="${sw}"/>`;
-  if (tot > 0) segs.forEach(s => { const len = circ * s.v / tot; if (len > 0) g += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${s.c}" stroke-width="${sw}" stroke-dasharray="${len} ${circ - len}" stroke-dashoffset="${-off}" transform="rotate(-90 ${cx} ${cy})"><title>${s.l}: ${money0(s.v)}</title></circle>`; off += len; });
-  g += `<text x="${cx}" y="${cy + 2}" text-anchor="middle" font-size="20" font-weight="700" fill="#1b2a1f">${center}</text><text x="${cx}" y="${cy + 20}" text-anchor="middle" font-size="10.5" fill="#7a867c">${sub}</text>`;
-  const legend = segs.map(s => `<div class="lg"><span class="dot" style="background:${s.c}"></span><span class="lg-l">${s.l}</span><span class="lg-v">${money0(s.v)}${tot ? `<small> · ${Math.round(s.v * 100 / tot)}%</small>` : ''}</span></div>`).join('');
-  return `<div class="donut"><svg viewBox="0 0 140 140" width="140" height="140" role="img" aria-label="Ring chart">${g}</svg><div class="legend">${legend}</div></div>`;
-}
-const hbars = (rows, color, fmt = money0) => { const max = Math.max(1, ...rows.map(r => r.v)); return rows.map(r => `<div class="hb" ${r.attr || ''}><div class="hb-top"><span class="hb-l">${esc(r.l)}</span><span class="hb-v">${fmt(r.v)}</span></div><div class="hb-track"><div class="hb-fill" style="width:${Math.max(2, r.v * 100 / max)}%;background:${color}"></div></div>${r.sub ? `<div class="small faint">${r.sub}</div>` : ''}</div>`).join(''); };
-
 VIEWS.dashboard = () => {
   setTitle('Dashboard', `<button class="btn primary" data-new="invoices">${ico('plus')}<span class="lbl-t">New Invoice</span></button>`);
   const bal = balances();
-  const [from, to, plabel] = rangeFor(dashPeriod);
-  const inR = d => d >= from && d <= to;
-  const invs = live('invoices').filter(i => inR(i.date));
-  const sales = invs.reduce((s, i) => s + docTotal(i), 0);
-  const cnAmt = live('credits').filter(c => inR(c.date)).reduce((s, c) => s + docTotal(c), 0);
-  const recv = live('payments').filter(p => inR(p.date)).reduce((s, p) => s + num(p.amount), 0);
-  const pendingAll = Object.values(bal.cust).reduce((s, c) => s + Math.max(c.balance, 0), 0);
-  const dueFarmers = Object.values(bal.cust).filter(c => c.balance > 0.5).length;
-  const openQs = live('quotations').filter(q => !q.convertedTo);
-  const openQv = openQs.reduce((s, q) => s + docTotal(q), 0);
-  const allQ = live('quotations').filter(q => inR(q.date)); const convRate = allQ.length ? Math.round(allQ.filter(q => q.convertedTo).length * 100 / allQ.length) : 0;
-  const todaySales = live('invoices').filter(i => i.date === todayISO()).reduce((s, i) => s + docTotal(i), 0);
+  const m = todayISO().slice(0, 7);
+  const invM = live('invoices').filter(i => i.date.startsWith(m));
+  const salesM = invM.reduce((s, i) => s + docTotal(i), 0) - live('credits').filter(c => c.date.startsWith(m)).reduce((s, c) => s + docTotal(c), 0);
+  const recvM = live('payments').filter(p => p.date.startsWith(m)).reduce((s, p) => s + num(p.amount), 0);
+  const pending = Object.values(bal.cust).reduce((s, c) => s + Math.max(c.balance, 0), 0);
+  const today = live('invoices').filter(i => i.date === todayISO()).reduce((s, i) => s + docTotal(i), 0);
+  const low = live('products').filter(p => p.track !== false && stockOf(p.id) <= num(p.min));
+  const recent = live('invoices').sort((a, b) => (b.date + b.number).localeCompare(a.date + a.number)).slice(0, 6);
+  const openQ = live('quotations').filter(q => !q.convertedTo).length;
+  const topDue = live('customers').map(c => ({ c, b: bal.cust[c.id]?.balance || 0 })).filter(x => x.b > 0.5).sort((a, b) => b.b - a.b).slice(0, 6);
   const empty = !live('invoices').length && !live('products').length && !live('customers').length;
 
-  // collection status of bills in period
-  let pPaid = 0, pCredit = 0, pBal = 0;
-  invs.forEach(i => { const b = bal.inv[i.id]; pPaid += b.paid; pCredit += b.credit; pBal += b.balance; });
-  const collPct = sales ? Math.round((pPaid + pCredit) * 100 / sales) : 0;
-  // GST split
-  const gstV = invs.filter(i => i.showGst).reduce((s, i) => s + docTotal(i), 0), nonV = sales - gstV;
-  const gstIncl = invs.reduce((s, i) => s + calcDoc(i).tax, 0);
-  // 6-month bars
-  const now0 = new Date(todayISO() + 'T00:00:00'); const months = [];
-  for (let k = 5; k >= 0; k--) { const d = new Date(now0.getFullYear(), now0.getMonth() - k, 1); months.push({ key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, label: MON[d.getMonth()], s: 0, r: 0 }); }
-  live('invoices').forEach(i => { const m = months.find(x => i.date.startsWith(x.key)); if (m) m.s += docTotal(i); });
-  live('payments').forEach(p => { const m = months.find(x => p.date.startsWith(x.key)); if (m) m.r += num(p.amount); });
-  // trend
-  let trend = [];
-  if (dashPeriod === 'month' || dashPeriod === 'lastmonth') {
-    const last = dashPeriod === 'month' ? +todayISO().slice(8, 10) : +to.slice(8, 10);
-    for (let dd = 1; dd <= last; dd++) { const key = from.slice(0, 8) + String(dd).padStart(2, '0'); trend.push({ label: String(dd), v: invs.filter(i => i.date === key).reduce((s, i) => s + docTotal(i), 0) }); }
-  } else {
-    const keys = [...new Set(invs.map(i => i.date.slice(0, 7)))].sort();
-    if (dashPeriod === 'fy') { keys.length = 0; for (let k = 0; k < 12; k++) { const d = new Date(+from.slice(0, 4), 3 + k, 1); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; if (key <= todayISO().slice(0, 7)) keys.push(key); } }
-    trend = keys.map(k => ({ label: MON[+k.slice(5) - 1], v: invs.filter(i => i.date.startsWith(k)).reduce((s, i) => s + docTotal(i), 0) }));
-  }
-  // top items
-  const itm = {};
-  invs.forEach(i => { const c = calcDoc(i); const f = c.sub ? (c.sub - c.extra) / c.sub : 1; c.lines.forEach(l => { if (!l.productId && /freight|transport|install/i.test(l.name)) return; const k = l.productId || l.name; itm[k] = itm[k] || { l: l.name, v: 0, q: 0, u: l.unit }; itm[k].v += l.amount * f; itm[k].q += l.qty; }); });
-  const topItems = Object.values(itm).sort((a, b) => b.v - a.v).slice(0, 6).map(x => ({ ...x, sub: `${r2(x.q)} ${esc(x.u || '')} sold` }));
-  // top dues
-  const dues = live('customers').map(c => ({ c, b: bal.cust[c.id].balance })).filter(x => x.b > 0.5).sort((a, b) => b.b - a.b).slice(0, 6)
-    .map(x => ({ l: x.c.name, v: x.b, sub: esc(x.c.village || ''), attr: `data-open-cust="${x.c.id}" style="cursor:pointer"` }));
-  // stock health
-  const tracked = live('products').filter(p => p.track !== false);
-  const out = tracked.filter(p => stockOf(p.id) <= 0), low = tracked.filter(p => { const s = stockOf(p.id); return s > 0 && s <= num(p.min); });
-  const ok = tracked.length - out.length - low.length;
-  const stockVal = tracked.reduce((s, p) => s + Math.max(stockOf(p.id), 0) * num(p.buy || p.rate), 0);
-  const recent = live('invoices').sort((a, b) => (b.date + b.number).localeCompare(a.date + a.number)).slice(0, 5);
-  const hr = new Date().getHours(); const greet = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
-  const longDate = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-
   view().innerHTML = `
-  ${empty ? `<div class="card" style="margin-bottom:14px"><h3>Welcome to your billing app</h3><p class="muted" style="margin:0 0 10px">Add your items and farmers, or restore a backup from Settings. You can also load sample data to try things out.</p><div class="btn-row"><button class="btn primary" data-go2="products">Add items</button><button class="btn" data-go2="settings">Restore backup</button><button class="btn" id="demoBtn">Load sample data</button></div></div>` : ''}
-  <div class="hero">
-    <div class="hero-top"><div><div class="hero-greet">${greet} · ${esc(longDate)}</div><div class="hero-name">${esc(DB.settings.name)}</div></div>
-      <div class="hero-chips">${[['month', 'This month'], ['lastmonth', 'Last month'], ['fy', 'This FY'], ['all', 'All time']].map(([k, l]) => `<button class="hchip ${dashPeriod === k ? 'on' : ''}" data-dp="${k}">${l}</button>`).join('')}</div></div>
-    <div class="hero-stats">
-      <div><div class="hs-l">Sales · ${esc(plabel)}</div><div class="hs-v">${money0(sales - cnAmt)}</div><div class="hs-s">${invs.length} bills${cnAmt ? ' · after ' + money0(cnAmt) + ' credit notes' : ''}</div></div>
-      <div><div class="hs-l">Collected</div><div class="hs-v">${money0(recv)}</div><div class="hs-s">Today's sales ${money0(todaySales)}</div></div>
-      <div><div class="hs-l">Pending from farmers</div><div class="hs-v warn">${money0(pendingAll)}</div><div class="hs-s">${dueFarmers} farmer${dueFarmers === 1 ? '' : 's'} · all time</div></div>
-    </div>
-    <div class="hero-actions"><button class="hbtn" data-new="invoices">${ico('plus')} Invoice</button><button class="hbtn" data-new="quotations">${ico('plus')} Quotation</button><button class="hbtn" id="dashPay">${ico('plus')} Payment</button><button class="hbtn" id="dashStock">${ico('plus')} Stock in</button><button class="hbtn" data-new="credits">${ico('plus')} Credit note</button><button class="hbtn" data-newold="1">${ico('plus')} Old bill</button></div>
+  ${empty ? `<div class="card" style="margin-bottom:14px"><h3>Welcome to your billing app</h3><p class="muted" style="margin:0 0 10px">Start by adding your Rivulis items under Stock, then your farmers. Your business details are already filled in under Settings. You can also load sample data to try things out and clear it later.</p><div class="btn-row"><button class="btn primary" data-go2="products">Add items</button><button class="btn" data-go2="customers">Add farmers</button><button class="btn" id="demoBtn">Load sample data</button></div></div>` : ''}
+  <div class="grid kpis">
+    <div class="card kpi"><div class="lbl">Sales this month</div><div class="val">${money0(salesM)}</div><div class="sub">${invM.length} invoices</div></div>
+    <div class="card kpi"><div class="lbl">Received this month</div><div class="val">${money0(recvM)}</div><div class="sub">Today's sales ${money0(today)}</div></div>
+    <div class="card kpi"><div class="lbl">Pending from farmers</div><div class="val" style="color:var(--bad)">${money0(pending)}</div><div class="sub">${topDue.length ? Object.values(bal.cust).filter(c => c.balance > 0.5).length + ' farmers' : 'All clear'}</div></div>
+    <div class="card kpi"><div class="lbl">Open quotations</div><div class="val">${openQ}</div><div class="sub">${low.length} items low on stock</div></div>
   </div>
-
-  <div class="grid kpis mini">
-    <div class="card kpi"><div class="lbl">Average bill</div><div class="val">${money0(invs.length ? sales / invs.length : 0)}</div><div class="sub">${esc(plabel)}</div></div>
-    <div class="card kpi"><div class="lbl">Open quotations</div><div class="val">${openQs.length}</div><div class="sub">Worth ${money0(openQv)}</div></div>
-    <div class="card kpi"><div class="lbl">Quote → invoice</div><div class="val">${convRate}%</div><div class="sub">${allQ.length} quotes in period</div></div>
-    <div class="card kpi"><div class="lbl">Stock value</div><div class="val">${money0(stockVal)}</div><div class="sub">${tracked.length} items</div></div>
+  <div class="btn-row" style="margin:14px 0">
+    <button class="btn" data-new="quotations">${ico('plus')} Quotation</button>
+    <button class="btn" data-new="credits">${ico('plus')} Credit note</button>
+    <button class="btn" id="dashPay">${ico('plus')} Record payment</button>
+    <button class="btn" id="dashStock">${ico('plus')} Stock in</button>
   </div>
-
-  <div class="dgrid">
-    <div class="card span2"><div class="ch-h"><h3>Sales vs collection · last 6 months</h3><div class="keys"><span><i style="background:${C.green}"></i>Sales</span><span><i style="background:${C.sky}"></i>Collected</span></div></div>${svgGroupedBars(months, [{ k: 's', l: 'Sales', c: C.green }, { k: 'r', l: 'Collected', c: C.sky }])}</div>
-    <div class="card"><h3>Collection status · ${esc(plabel)}</h3>${svgDonut([{ l: 'Received', v: pPaid, c: C.leaf }, { l: 'Credit notes', v: pCredit, c: C.amber }, { l: 'Pending', v: pBal, c: C.red }], collPct + '%', 'collected')}</div>
-    <div class="card span2"><div class="ch-h"><h3>Sales trend · ${esc(plabel)}</h3><span class="small muted">${dashPeriod === 'month' || dashPeriod === 'lastmonth' ? 'Day-wise' : 'Month-wise'}</span></div>${trend.length && trend.some(p => p.v) ? svgArea(trend, C.green) : '<div class="empty small">No sales in this period yet.</div>'}</div>
-    <div class="card"><h3>GST vs non-GST bills</h3>${svgDonut([{ l: 'GST bills', v: gstV, c: C.blue }, { l: 'Non-GST bills', v: nonV, c: C.grey }], String(invs.length), 'bills')}<div class="small muted" style="margin-top:8px">GST included in all sales: <b>${money0(gstIncl)}</b></div></div>
-    <div class="card"><div class="ch-h"><h3>Top selling items</h3><button class="btn sm" data-go2="reports">Reports</button></div>${topItems.length ? hbars(topItems, C.green) : '<div class="small muted">No sales in this period.</div>'}</div>
-    <div class="card"><div class="ch-h"><h3>Highest pending dues</h3><button class="btn sm" data-go2="payments">All</button></div>${dues.length ? hbars(dues, C.red) : '<div class="small muted">No pending payments. Well done.</div>'}</div>
-    <div class="card"><div class="ch-h"><h3>Stock health</h3><button class="btn sm" data-go2="products">Stock</button></div>
-      <div class="seg-bar">${tracked.length ? [[ok, C.leaf, 'In stock'], [low.length, C.amber, 'Low'], [out.length, C.red, 'Out']].map(([v, c, l]) => v ? `<div style="flex:${v};background:${c}" title="${l}: ${v}"></div>` : '').join('') : '<div style="flex:1;background:#eef1e8"></div>'}</div>
-      <div class="keys" style="margin:8px 0 6px"><span><i style="background:${C.leaf}"></i>In stock ${ok}</span><span><i style="background:${C.amber}"></i>Low ${low.length}</span><span><i style="background:${C.red}"></i>Out ${out.length}</span></div>
-      ${[...out, ...low].slice(0, 5).map(p => `<div class="list-row" style="cursor:pointer;padding:7px 0" data-open-prod="${p.id}"><span class="small">${esc(p.name)}</span><span class="badge low">${stockOf(p.id)} ${esc(p.unit || '')}</span></div>`).join('')}
-    </div>
-    <div class="card full"><div class="ch-h"><h3>Recent invoices</h3><button class="btn sm" data-go2="invoices">All</button></div>${recent.length ? recent.map(i => { const st = invStatus(i, bal); return `<div class="list-row" data-open-inv="${i.id}" style="cursor:pointer"><div style="display:flex;gap:10px;align-items:center;min-width:0"><span class="avatar">${esc((custName(i.customerId) || '?').trim().charAt(0).toUpperCase())}</span><div style="min-width:0"><div class="b">${esc(custName(i.customerId))}</div><div class="small muted">${esc(i.number)} · ${fmtDate(i.date)}</div></div></div><div style="text-align:right"><div class="b num">${money(docTotal(i))}</div><span class="badge ${st}">${STATUS_LBL[st]}</span></div></div>`; }).join('') : '<div class="muted small">No invoices yet.</div>'}</div>
+  <div class="grid two">
+    <div class="card"><h3>Recent invoices</h3>${recent.length ? recent.map(i => `<div class="list-row click" data-open-inv="${i.id}" style="cursor:pointer"><div><div class="b">${esc(custName(i.customerId))}</div><div class="small muted">${esc(i.number)} · ${fmtDate(i.date)}</div></div><div style="text-align:right"><div class="b num">${money(docTotal(i))}</div><span class="badge ${invStatus(i, bal)}">${STATUS_LBL[invStatus(i, bal)]}</span></div></div>`).join('') : '<div class="muted small">No invoices yet.</div>'}</div>
+    <div class="card"><h3>Pending payments</h3>${topDue.length ? topDue.map(x => `<div class="list-row" style="cursor:pointer" data-open-cust="${x.c.id}"><div><div class="b">${esc(x.c.name)}</div><div class="small muted">${esc(x.c.village || '')} ${esc(x.c.phone || '')}</div></div><div class="b num" style="color:var(--bad)">${money(x.b)}</div></div>`).join('') : '<div class="muted small">No pending payments.</div>'}</div>
+    <div class="card"><h3>Low stock</h3>${low.length ? low.slice(0, 8).map(p => `<div class="list-row" style="cursor:pointer" data-open-prod="${p.id}"><div>${esc(p.name)}</div><span class="badge low">${stockOf(p.id)} ${esc(p.unit || '')}</span></div>`).join('') : '<div class="muted small">All items above minimum stock.</div>'}</div>
   </div>`;
   bindCommon();
   const d = $('#demoBtn'); if (d) d.onclick = loadDemo;
   $('#dashPay').onclick = () => paymentDialog({});
   $('#dashStock').onclick = () => stockDialog();
   $$('[data-go2]').forEach(b => b.onclick = () => go(b.dataset.go2));
-  $$('[data-dp]').forEach(b => b.onclick = () => { dashPeriod = b.dataset.dp; render(); });
 };
 
 function bindCommon() {
   $$('[data-new]').forEach(b => b.onclick = () => { draft = null; go('editor', { kind: b.dataset.new }); });
-  $$('[data-newold]').forEach(b => b.onclick = () => { draft = null; go('editor', { kind: 'invoices', old: 1 }); });
   $$('[data-open-inv]').forEach(b => b.onclick = () => go('invoice', { id: b.dataset.openInv }));
   $$('[data-open-cust]').forEach(b => b.onclick = () => go('customer', { id: b.dataset.openCust }));
   $$('[data-open-prod]').forEach(b => b.onclick = () => go('product', { id: b.dataset.openProd }));
@@ -437,18 +277,18 @@ const DOCK = {
 let listState = { q: '', f: 'all' };
 function docList(kind) {
   const K = DOCK[kind];
-  setTitle(K.title, `${kind === 'invoices' ? `<button class="btn" data-newold="1">${ico('plus')}<span class="lbl-t">Old Bill</span></button>` : ''}<button class="btn primary" data-new="${kind}">${ico('plus')}<span class="lbl-t">New ${K.one}</span></button>`);
+  setTitle(K.title, `<button class="btn primary" data-new="${kind}">${ico('plus')}<span class="lbl-t">New ${K.one}</span></button>`);
   const bal = balances();
-  const filters = kind === 'invoices' ? [['all', 'All'], ['unpaid', 'Unpaid'], ['partial', 'Partly paid'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['old', 'Old bills']] : kind === 'quotations' ? [['all', 'All'], ['open', 'Open'], ['conv', 'Converted']] : [['all', 'All']];
+  const filters = kind === 'invoices' ? [['all', 'All'], ['unpaid', 'Unpaid'], ['partial', 'Partly paid'], ['overdue', 'Overdue'], ['paid', 'Paid']] : kind === 'quotations' ? [['all', 'All'], ['open', 'Open'], ['conv', 'Converted']] : [['all', 'All']];
   const status = d => kind === 'invoices' ? invStatus(d, bal) : kind === 'quotations' ? (d.convertedTo ? 'conv' : 'open') : '';
   const draw = () => {
     const q = listState.q.toLowerCase();
     let rows = live(kind).filter(d => {
       const c = byId('customers', d.customerId) || {};
-      return (!q || [d.number, c.name, c.phone, c.village].join(' ').toLowerCase().includes(q)) && (listState.f === 'all' || status(d) === listState.f || (listState.f === 'unpaid' && status(d) === 'overdue') || (listState.f === 'old' && d.oldBill));
+      return (!q || [d.number, c.name, c.phone, c.village].join(' ').toLowerCase().includes(q)) && (listState.f === 'all' || status(d) === listState.f || (listState.f === 'unpaid' && status(d) === 'overdue'));
     }).sort((a, b) => (b.date + b.number).localeCompare(a.date + a.number));
     const total = rows.reduce((s, d) => s + docTotal(d), 0);
-    $('#listBody').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Number</th><th>Date</th><th>Farmer</th><th class="hide-m">Type</th><th class="num">Amount</th>${kind === 'invoices' ? '<th class="num hide-m">Balance</th>' : ''}${kind !== 'credits' ? '<th>Status</th>' : ''}</tr></thead><tbody>${rows.map(d => `<tr class="click" data-id="${d.id}"><td class="b">${esc(d.number)}${d.oldBill ? ' <span class="badge old">Old</span>' : ''}</td><td>${fmtDate(d.date)}</td><td>${esc(custName(d.customerId))}</td><td class="hide-m"><span class="badge ${d.showGst ? 'gst' : 'nogst'}">${d.showGst ? 'GST' : 'Non-GST'}</span></td><td class="num">${money(docTotal(d))}</td>${kind === 'invoices' ? `<td class="num hide-m">${money(bal.inv[d.id]?.balance || 0)}</td>` : ''}${kind !== 'credits' ? `<td><span class="badge ${status(d)}">${STATUS_LBL[status(d)]}</span></td>` : ''}</tr>`).join('')}</tbody></table></div><div class="small muted" style="margin-top:8px">${rows.length} records · Total ${money(total)}</div>` : `<div class="card empty"><b>No ${K.title.toLowerCase()} found</b>${live(kind).length ? 'Try a different search or filter.' : `Create your first ${K.one.toLowerCase()}.`}<br><button class="btn primary" data-new="${kind}">New ${K.one}</button></div>`;
+    $('#listBody').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Number</th><th>Date</th><th>Farmer</th><th class="hide-m">Type</th><th class="num">Amount</th>${kind === 'invoices' ? '<th class="num hide-m">Balance</th>' : ''}${kind !== 'credits' ? '<th>Status</th>' : ''}</tr></thead><tbody>${rows.map(d => `<tr class="click" data-id="${d.id}"><td class="b">${esc(d.number)}</td><td>${fmtDate(d.date)}</td><td>${esc(custName(d.customerId))}</td><td class="hide-m"><span class="badge ${d.showGst ? 'gst' : 'nogst'}">${d.showGst ? 'GST' : 'Non-GST'}</span></td><td class="num">${money(docTotal(d))}</td>${kind === 'invoices' ? `<td class="num hide-m">${money(bal.inv[d.id]?.balance || 0)}</td>` : ''}${kind !== 'credits' ? `<td><span class="badge ${status(d)}">${STATUS_LBL[status(d)]}</span></td>` : ''}</tr>`).join('')}</tbody></table></div><div class="small muted" style="margin-top:8px">${rows.length} records · Total ${money(total)}</div>` : `<div class="card empty"><b>No ${K.title.toLowerCase()} found</b>${live(kind).length ? 'Try a different search or filter.' : `Create your first ${K.one.toLowerCase()}.`}<br><button class="btn primary" data-new="${kind}">New ${K.one}</button></div>`;
     $$('#listBody [data-id]').forEach(r => r.onclick = () => go(K.detail, { id: r.dataset.id }));
     bindCommon();
   };
@@ -463,44 +303,39 @@ VIEWS.credits = () => docList('credits');
 
 // ----- document editor -----
 let draft = null;
-VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) => {
+VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
   const K = DOCK[kind];
   if (!draft || draft._key !== JSON.stringify(route.params)) {
     const existing = id ? byId(kind, id) : null;
     if (existing) draft = JSON.parse(JSON.stringify(existing));
     else {
-      draft = { id: uid(), _auto: true, number: '', date: todayISO(), customerId: customerId || '', items: [], discount: 0, showGst: DB.settings.defaultGst === 'show', igst: false, notes: '', terms: kind === 'quotations' ? DB.settings.quoteTerms : kind === 'invoices' ? DB.settings.terms : '' };
+      draft = { id: uid(), number: nextNumber(kind), date: todayISO(), customerId: customerId || '', items: [], discount: 0, freight: '', installation: '', other: '', showGst: DB.settings.defaultGst === 'show', igst: false, notes: '', terms: kind === 'quotations' ? DB.settings.quoteTerms : kind === 'invoices' ? DB.settings.terms : '' };
       if (kind === 'invoices') draft.dueDate = '';
       if (kind === 'quotations') draft.validTill = addDays(todayISO(), 15);
       if (kind === 'credits') { draft.restock = true; draft.reason = ''; draft.invoiceId = ''; }
       const src = fromQuote ? byId('quotations', fromQuote) : copyOf ? byId(kind, copyOf) : fromInvoice ? byId('invoices', fromInvoice) : null;
       if (src) {
-        Object.assign(draft, { customerId: src.customerId, items: JSON.parse(JSON.stringify(src.items)), discount: src.discount, showGst: src.showGst, igst: src.igst, notes: src.notes || '' });
+        Object.assign(draft, { customerId: src.customerId, items: JSON.parse(JSON.stringify(src.items)), discount: src.discount, freight: src.freight || '', installation: src.installation || '', other: src.other || '', showGst: src.showGst, igst: src.igst, notes: src.notes || '' });
         if (fromQuote) draft.fromQuote = fromQuote;
-        if (copyOf && src.oldBill) { draft.oldBill = true; }
         if (fromInvoice) draft.invoiceId = fromInvoice;
       }
       if (kind === 'invoices' && !id) { draft._recv = ''; draft._mode = 'Cash'; }
-      if (kind === 'invoices' && old) { draft.oldBill = true; draft.date = ''; draft.terms = ''; }
-      draft.number = nextNumber(kind, draft.showGst, draft.oldBill);
     }
     if (!draft.items.length) draft.items.push(blankItem());
     draft._key = JSON.stringify(route.params);
   }
   const d = draft;
-  setTitle((id ? 'Edit ' : 'New ') + (d.oldBill ? 'Old Bill' : K.one), '');
+  setTitle((id ? 'Edit ' : 'New ') + K.one, '');
   const custOpts = live('customers').sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === d.customerId ? 'selected' : ''}>${esc(c.name)}${c.village ? ' – ' + esc(c.village) : ''}${c.phone ? ' (' + esc(c.phone) + ')' : ''}</option>`).join('');
   const invOpts = kind === 'credits' ? live('invoices').filter(i => !d.customerId || i.customerId === d.customerId).sort((a, b) => b.date.localeCompare(a.date)).map(i => `<option value="${i.id}" ${i.id === d.invoiceId ? 'selected' : ''}>${esc(i.number)} · ${fmtDate(i.date)} · ${money(docTotal(i))}</option>`).join('') : '';
   view().innerHTML = `
   <div class="stack">
-  ${kind === 'invoices' ? `<div class="card billtype"><div class="seg" role="group" aria-label="Bill type"><button type="button" id="bNew" class="${!d.oldBill ? 'on' : ''}">New sale</button><button type="button" id="bOld" class="${d.oldBill ? 'on' : ''}">Old bill</button></div>
-    <span class="small muted">${d.oldBill ? 'For bills you gave farmers earlier. Stock is <b>not</b> changed; the amount is added to the farmer\'s pending dues for follow-up. Use the original bill number and date. If you don\'t remember the items, add one line like “Old balance” with the pending amount.' : 'Items are deducted from stock automatically when you save.'}</span></div>` : ''}
   <div class="card"><div class="form">
     <label class="f full">Farmer / Customer
       <div style="display:flex;gap:8px;margin-top:4px"><select id="eCust"><option value="">Select farmer…</option>${custOpts}</select><button class="btn" id="eNewCust" type="button">${ico('plus')} New</button></div>
     </label>
-    <label class="f">${K.one} number<input id="eNum" value="${esc(d.number)}" ${d.oldBill ? 'placeholder="Original bill number"' : ''}></label>
-    <label class="f">Date<input type="date" id="eDate" value="${d.date}" max="${todayISO()}"></label>
+    <label class="f">${K.one} number<input id="eNum" value="${esc(d.number)}"></label>
+    <label class="f">Date<input type="date" id="eDate" value="${d.date}"></label>
     ${kind === 'invoices' ? `<label class="f">Due date (optional)<input type="date" id="eDue" value="${d.dueDate || ''}"></label>` : ''}
     ${kind === 'quotations' ? `<label class="f">Valid till<input type="date" id="eValid" value="${d.validTill || ''}"></label>` : ''}
     ${kind === 'credits' ? `<label class="f">Against invoice<select id="eInv"><option value="">Not linked</option>${invOpts}</select></label><label class="f">Reason<input id="eReason" value="${esc(d.reason || '')}" placeholder="Returned items, rate correction…"></label><label class="check full"><input type="checkbox" id="eRestock" ${d.restock ? 'checked' : ''}> Add returned items back to stock</label>` : ''}
@@ -513,12 +348,16 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
 
   <div class="card"><h3>Items</h3>
     <datalist id="prodList">${live('products').map(p => `<option value="${esc(p.name)}">${money(p.rate)} · Stock ${stockOf(p.id)}</option>`).join('')}</datalist>
-    <table class="items"><thead><tr><th>Item</th><th class="c-qty">Qty</th><th class="c-rate">Rate (incl.)</th><th class="c-disc" title="Type 50 for ₹50 off, or 10% for percent">Disc ₹/%</th><th class="c-amt num">Amount</th><th class="c-x"></th></tr></thead><tbody id="eItems"></tbody></table>
+    <datalist id="unitList">${['Nos','Roll','Meter','Kg','Litre','Bag','Box','Piece'].map(u => `<option value="${u}">`).join('')}</datalist>
+    <table class="items"><thead><tr><th>Item</th><th class="c-qty">Qty</th><th class="c-unit">Unit</th><th class="c-rate">Rate (incl.)</th><th class="c-disc">Disc %</th><th class="c-amt num">Amount</th><th class="c-x"></th></tr></thead><tbody id="eItems"></tbody></table>
     <button class="btn sm" id="eAdd" style="margin-top:8px">${ico('plus')} Add item</button>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:14px;align-items:flex-start">
       <div style="flex:1;min-width:220px" class="form">
         <label class="f">Extra discount (₹)<input id="eDisc" inputmode="decimal" value="${d.discount || ''}" placeholder="0"></label>
-        ${kind === 'invoices' && !id ? `<label class="f">${d.oldBill ? 'Amount already received (₹)' : 'Amount received now (₹)'}<input id="eRecv" inputmode="decimal" value="${d._recv || ''}" placeholder="0"></label><label class="f">Payment mode<select id="eMode">${['Cash', 'UPI', 'Bank transfer', 'Cheque'].map(m => `<option ${d._mode === m ? 'selected' : ''}>${m}</option>`).join('')}</select></label>` : ''}
+        <label class="f">Freight / transport (₹)<input id="eFreight" inputmode="decimal" value="${d.freight || ''}" placeholder="Optional"></label>
+        <label class="f">Installation charges (₹)<input id="eInstall" inputmode="decimal" value="${d.installation || ''}" placeholder="Optional"></label>
+        <label class="f">Other charges (₹)<input id="eOther" inputmode="decimal" value="${d.other || ''}" placeholder="Optional"></label>
+        ${kind === 'invoices' && !id ? `<label class="f">Amount received now (₹)<input id="eRecv" inputmode="decimal" value="${d._recv || ''}" placeholder="0"></label><label class="f">Payment mode<select id="eMode">${['Cash', 'UPI', 'Bank transfer', 'Cheque'].map(m => `<option ${d._mode === m ? 'selected' : ''}>${m}</option>`).join('')}</select></label>` : ''}
       </div>
       <div class="totals" id="eTotals"></div>
     </div>
@@ -539,26 +378,25 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
     $('#eItems').innerHTML = d.items.map((it, i) => {
       const st = it.productId ? stockOf(it.productId) : null;
       return `<tr data-i="${i}">
-      <td class="c-name"><input list="prodList" data-k="name" value="${esc(it.name)}" placeholder="Item name or pick from stock">${it.productId ? `<div class="small faint" style="margin-top:2px">${esc(it.unit || '')}${it.hsn ? ' · HSN ' + esc(it.hsn) : ''} · GST ${it.gst}% · In stock: ${st}</div>` : ''}</td>
+      <td class="c-name"><input list="prodList" data-k="name" value="${esc(it.name)}" placeholder="Item name or pick from stock">${it.productId ? `<div class="small faint" style="margin-top:2px">${it.hsn ? 'HSN ' + esc(it.hsn) + ' · ' : ''}GST ${it.gst}% · In stock: ${st}</div>` : ''}</td>
       <td class="c-qty"><input data-k="qty" inputmode="decimal" value="${it.qty}" placeholder="Qty"></td>
+      <td class="c-unit"><input list="unitList" data-k="unit" value="${esc(it.unit || '')}" placeholder="Unit"></td>
       <td class="c-rate"><input data-k="rate" inputmode="decimal" value="${it.rate}" placeholder="Rate"></td>
-      <td class="c-disc"><input data-k="disc" value="${esc(discText(it))}" placeholder="Disc"></td>
-      <td class="c-amt num" data-amt>${money(lineAmt(it))}</td>
+      <td class="c-disc"><input data-k="disc" inputmode="decimal" value="${it.disc || ''}" placeholder="Disc%"></td>
+      <td class="c-amt num" data-amt>${money(num(it.qty) * num(it.rate) * (1 - num(it.disc) / 100))}</td>
       <td class="c-x"><button class="icon-btn" data-del aria-label="Remove item">${ico('x')}</button></td></tr>`;
     }).join('');
     $$('#eItems tr').forEach(tr => {
       const i = +tr.dataset.i;
       tr.querySelectorAll('input').forEach(inp => {
         inp.oninput = () => {
-          const it = d.items[i];
-          if (inp.dataset.k === 'disc') { const v = inp.value.trim(); it.dt = v.endsWith('%') ? '%' : '₹'; it.disc = num(v.replace('%', '')); }
-          else it[inp.dataset.k] = inp.value;
+          const it = d.items[i]; it[inp.dataset.k] = inp.value;
           if (inp.dataset.k === 'name') {
             const p = live('products').find(p => p.name.toLowerCase() === inp.value.trim().toLowerCase());
             if (p && it.productId !== p.id) { Object.assign(it, { productId: p.id, rate: p.rate, gst: num(p.gst ?? 5), unit: p.unit, hsn: p.hsn }); if (!num(it.qty)) it.qty = 1; drawItems(); const n = $(`#eItems tr[data-i="${i}"] [data-k="qty"]`); n && n.focus(); n && n.select(); return; }
             if (!p && it.productId) { it.productId = ''; }
           }
-          tr.querySelector('[data-amt]').textContent = money(lineAmt(it));
+          tr.querySelector('[data-amt]').textContent = money(num(it.qty) * num(it.rate) * (1 - num(it.disc) / 100));
           drawTotals();
         };
       });
@@ -573,6 +411,9 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
       <div class="row"><span class="muted">Items total</span><span>${money(c.sub)}</span></div>
       ${c.extra ? `<div class="row"><span class="muted">Extra discount</span><span>− ${money(c.extra)}</span></div>` : ''}
       ${d.showGst ? `<div class="row"><span class="muted">Taxable value</span><span>${money(c.taxable)}</span></div>${d.igst ? `<div class="row"><span class="muted">IGST</span><span>${money(c.tax)}</span></div>` : `<div class="row"><span class="muted">CGST</span><span>${money(half)}</span></div><div class="row"><span class="muted">SGST</span><span>${money(half)}</span></div>`}` : `<div class="row small faint"><span>GST included (hidden on bill)</span><span>${money(c.tax)}</span></div>`}
+      ${c.charges.freight ? `<div class="row"><span class="muted">Freight / transport</span><span>${money(c.charges.freight)}</span></div>` : ''}
+      ${c.charges.installation ? `<div class="row"><span class="muted">Installation</span><span>${money(c.charges.installation)}</span></div>` : ''}
+      ${c.charges.other ? `<div class="row"><span class="muted">Other charges</span><span>${money(c.charges.other)}</span></div>` : ''}
       ${Math.abs(c.roundOff) > 0.001 ? `<div class="row"><span class="muted">Round off</span><span>${c.roundOff > 0 ? '+' : '−'} ${money(Math.abs(c.roundOff))}</span></div>` : ''}
       <div class="row grand"><span>Total</span><span>${money(c.grand)}</span></div>`;
   };
@@ -582,15 +423,15 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
     d.customerId = $('#eCust').value; d.number = $('#eNum').value.trim(); d.date = $('#eDate').value || todayISO();
     if ($('#eDue')) d.dueDate = $('#eDue').value; if ($('#eValid')) d.validTill = $('#eValid').value;
     if ($('#eInv')) d.invoiceId = $('#eInv').value; if ($('#eReason')) d.reason = $('#eReason').value; if ($('#eRestock')) d.restock = $('#eRestock').checked;
-    d.discount = num($('#eDisc').value); d.notes = $('#eNotes').value; if ($('#eTerms')) d.terms = $('#eTerms').value;
+    d.discount = num($('#eDisc').value); d.freight = num($('#eFreight').value); d.installation = num($('#eInstall').value); d.other = num($('#eOther').value); d.notes = $('#eNotes').value; if ($('#eTerms')) d.terms = $('#eTerms').value;
     if ($('#eRecv')) d._recv = $('#eRecv').value; if ($('#eMode')) d._mode = $('#eMode').value; if ($('#eIgst')) d.igst = $('#eIgst').checked;
   };
   $('#eDisc').oninput = () => { d.discount = num($('#eDisc').value); drawTotals(); };
-  const setGst = v => { sync(); const auto = d._auto && d.number === nextNumber(kind, d.showGst, d.oldBill); d.showGst = v; if (auto) d.number = nextNumber(kind, v, d.oldBill); VIEWS.editor(route.params); };
-  const setOld = v => { sync(); const auto = d._auto && d.number === nextNumber(kind, d.showGst, d.oldBill); d.oldBill = v; if (auto) d.number = nextNumber(kind, d.showGst, v); VIEWS.editor(route.params); };
-  if ($('#bNew')) { $('#bNew').onclick = () => setOld(false); $('#bOld').onclick = () => setOld(true); }
-  $('#gHide').onclick = () => setGst(false);
-  $('#gShow').onclick = () => setGst(true);
+  $('#eFreight').oninput = () => { d.freight = num($('#eFreight').value); drawTotals(); };
+  $('#eInstall').oninput = () => { d.installation = num($('#eInstall').value); drawTotals(); };
+  $('#eOther').oninput = () => { d.other = num($('#eOther').value); drawTotals(); };
+  $('#gHide').onclick = () => { sync(); d.showGst = false; VIEWS.editor(route.params); };
+  $('#gShow').onclick = () => { sync(); d.showGst = true; VIEWS.editor(route.params); };
   if ($('#eIgst')) $('#eIgst').onchange = () => { d.igst = $('#eIgst').checked; drawTotals(); };
   if (kind === 'credits') $('#eCust').onchange = () => { sync(); VIEWS.editor(route.params); };
   if ($('#eInv')) $('#eInv').onchange = () => {
@@ -605,13 +446,13 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
   $('#eSave').onclick = () => {
     sync();
     if (!d.customerId) return toast('Please select a farmer');
-    if (d.oldBill && !$('#eDate').value) return toast('Enter the original bill date');
     d.items = d.items.filter(it => it.name && it.name.trim());
     if (!d.items.length) { d.items.push(blankItem()); drawItems(); return toast('Add at least one item'); }
     if (live(kind).some(x => x.number === d.number && x.id !== d.id)) return toast('This number is already used');
-    d.items.forEach(it => { it.qty = num(it.qty); it.rate = num(it.rate); it.disc = num(it.disc); it.dt = it.dt || '%'; it.gst = num(it.gst ?? 5); });
+    d.items.forEach(it => { it.qty = num(it.qty); it.rate = num(it.rate); it.disc = num(it.disc); it.gst = num(it.gst ?? 5); it.unit = String(it.unit || '').trim(); });
+    d.freight = num(d.freight); d.installation = num(d.installation); d.other = num(d.other);
     const recv = num(d._recv), mode = d._mode;
-    const rec = { ...d }; delete rec._key; delete rec._recv; delete rec._mode; delete rec._auto;
+    const rec = { ...d }; delete rec._key; delete rec._recv; delete rec._mode;
     if (!rec.createdAt) rec.createdAt = now();
     upsert(kind, rec);
     if (kind === 'invoices' && rec.fromQuote) { const q = byId('quotations', rec.fromQuote); if (q && q.convertedTo !== rec.id) { q.convertedTo = rec.id; q.convertedNumber = rec.number; upsert('quotations', q); } }
@@ -621,9 +462,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
     go(K.detail, { id: rec.id });
   };
 };
-const lineAmt = it => { const g = num(it.qty) * num(it.rate); return g - (it.dt === '₹' ? Math.min(num(it.disc), g) : g * num(it.disc) / 100); };
-const discText = it => !num(it.disc) ? '' : it.dt === '₹' ? String(it.disc) : it.disc + '%';
-const blankItem = () => ({ name: '', productId: '', qty: 1, rate: '', disc: '', dt: '%', gst: 5, unit: '', hsn: '' });
+const blankItem = () => ({ name: '', productId: '', qty: 1, rate: '', disc: '', gst: 5, unit: '', hsn: '' });
 
 // ----- document detail -----
 function docDetail(kind, id) {
@@ -653,7 +492,7 @@ function docDetail(kind, id) {
   actions.push(`<button class="btn danger" id="dDel">Delete</button>`);
   setTitle(`${K.one} ${d.number}`, '');
   view().innerHTML = `<div class="stack">
-    <div class="detail-head"><div><div class="b" style="font-size:16px">${esc(c.name || '—')}</div><div class="small muted">${fmtDate(d.date)} · ${money(docTotal(d))} ${status ? `· <span class="badge ${status}">${STATUS_LBL[status]}</span>` : ''} <span class="badge ${d.showGst ? 'gst' : 'nogst'}">${d.showGst ? 'GST bill' : 'Non-GST bill'}</span>${d.oldBill ? ' <span class="badge old">Old bill · stock not changed</span>' : ''}</div></div>
+    <div class="detail-head"><div><div class="b" style="font-size:16px">${esc(c.name || '—')}</div><div class="small muted">${fmtDate(d.date)} · ${money(docTotal(d))} ${status ? `· <span class="badge ${status}">${STATUS_LBL[status]}</span>` : ''} <span class="badge ${d.showGst ? 'gst' : 'nogst'}">${d.showGst ? 'GST bill' : 'Non-GST bill'}</span></div></div>
     <div class="btn-row">${actions.join('')}</div></div>
     <div class="card" style="padding:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="small b">GST on this bill:</span><div class="seg"><button id="tHide" class="${!d.showGst ? 'on' : ''}">Hide</button><button id="tShow" class="${d.showGst ? 'on' : ''}">Show</button></div><span class="small muted">Switch anytime and reprint — amounts stay the same.</span></div>
     ${extra}
@@ -667,7 +506,7 @@ function docDetail(kind, id) {
   $('#dCopy').onclick = () => { draft = null; go('editor', { kind, copyOf: d.id }); };
   if ($('#dPay')) $('#dPay').onclick = () => paymentDialog({ customerId: d.customerId, invoiceId: d.id, amount: bal.inv[d.id].balance || '' });
   if ($('#dConvert')) $('#dConvert').onclick = () => { draft = null; go('editor', { kind: 'invoices', fromQuote: d.id }); };
-  if ($('#dGoInv')) $('#dGoInv').onclick = () => go(byId('credits', d.convertedTo) ? 'credit' : 'invoice', { id: d.convertedTo });
+  if ($('#dGoInv')) $('#dGoInv').onclick = () => go('invoice', { id: d.convertedTo });
   if ($('#dCn')) $('#dCn').onclick = () => { draft = null; go('editor', { kind: 'credits', fromInvoice: d.id }); };
   $$('[data-editpay]').forEach(b => b.onclick = () => paymentDialog(byId('payments', b.dataset.editpay)));
   $$('[data-cn]').forEach(a => a.onclick = e => { e.preventDefault(); go('credit', { id: a.dataset.cn }); });
@@ -694,26 +533,29 @@ function docHTML(kind, d) {
   const linkedInv = kind === 'credits' && d.invoiceId ? byId('invoices', d.invoiceId) : null;
   return `<div class="doc">
     <div class="d-head">
-      ${logoSrc() ? `<img class="d-logo" src="${logoSrc()}" alt="Logo">` : ''}
-      <div class="d-biz"><div class="n">${esc(S.name)}</div>${S.tagline ? `<div class="tg">${esc(S.tagline)}</div>` : ''}<div class="ad" style="white-space:pre-line">${esc(S.address)}</div><div class="ad">${S.phone ? 'Ph: ' + esc(S.phone) : ''}${S.email ? ' · ' + esc(S.email) : ''}</div>${S.gstin && (g || S.showGstinOnNonGst) ? `<div><b>GSTIN: ${esc(S.gstin)}</b></div>` : ''}</div>
+      ${S.logo ? `<img class="d-logo" src="${S.logo}" alt="">` : ''}
+      <div class="d-biz"><div class="n">${esc(S.name)}</div>${S.tagline ? `<div class="tg">${esc(S.tagline)}</div>` : ''}<div style="white-space:pre-line">${esc(S.address)}</div><div>${S.phone ? 'Ph: ' + esc(S.phone) : ''}${S.email ? ' · ' + esc(S.email) : ''}</div>${S.gstin && (g || S.showGstinOnNonGst) ? `<div><b>GSTIN: ${esc(S.gstin)}</b></div>` : ''}</div>
       <div class="d-title"><div class="tt">${title}</div><div>No: <b>${esc(d.number)}</b></div><div>Date: ${fmtDate(d.date)}</div>${d.dueDate ? `<div>Due: ${fmtDate(d.dueDate)}</div>` : ''}${d.validTill ? `<div>Valid till: ${fmtDate(d.validTill)}</div>` : ''}${linkedInv ? `<div>Against: ${esc(linkedInv.number)}</div>` : ''}</div>
     </div>
     <div class="d-meta"><div class="bx"><div class="lbl">${kind === 'quotations' ? 'Quotation for' : 'Bill to'}</div><div class="b" style="font-size:14px">${esc(c.name || '')}</div>${c.address || c.village ? `<div style="white-space:pre-line">${esc([c.address, c.village].filter(Boolean).join(', '))}</div>` : ''}${c.phone ? `<div>Ph: ${esc(c.phone)}</div>` : ''}${g && c.gstin ? `<div>GSTIN: ${esc(c.gstin)}</div>` : ''}</div>
     ${g ? `<div class="bx" style="text-align:right"><div class="lbl">Place of supply</div><div>${d.igst ? esc(c.state || 'Other state') : esc(S.state || 'Tamil Nadu (33)')}</div></div>` : ''}</div>
-    <table><thead><tr><th style="width:28px">#</th><th>Item</th>${showHsn ? '<th>HSN</th>' : ''}<th class="r">Qty</th><th class="r">Rate</th>${t.lines.some(l => l.disc) ? '<th class="r">Disc</th>' : ''}${g ? '<th class="r">Taxable</th><th class="r">GST</th>' : ''}<th class="r">Amount</th></tr></thead>
-    <tbody>${t.lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.name)}</td>${showHsn ? `<td>${esc(l.hsn || '')}</td>` : ''}<td class="r">${l.qty} ${esc(l.unit || '')}</td><td class="r">${r2(l.rate).toFixed(2)}</td>${t.lines.some(x => x.disc) ? `<td class="r">${l.disc ? (l.dt === '₹' ? r2(l.disc).toFixed(2) : l.disc + '%') : ''}</td>` : ''}${g ? `<td class="r">${l.taxable.toFixed(2)}</td><td class="r">${l.gst}%</td>` : ''}<td class="r">${l.amount.toFixed(2)}</td></tr>`).join('')}</tbody></table>
+    <table><thead><tr><th style="width:28px">#</th><th>Item</th>${showHsn ? '<th>HSN</th>' : ''}<th class="r">Qty</th><th>Unit</th><th class="r">Rate</th>${t.lines.some(l => l.disc) ? '<th class="r">Disc</th>' : ''}${g ? '<th class="r">Taxable</th><th class="r">GST</th>' : ''}<th class="r">Amount</th></tr></thead>
+    <tbody>${t.lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.name)}</td>${showHsn ? `<td>${esc(l.hsn || '')}</td>` : ''}<td class="r">${l.qty}</td><td>${esc(l.unit || '')}</td><td class="r">${r2(l.rate).toFixed(2)}</td>${t.lines.some(x => x.disc) ? `<td class="r">${l.disc ? l.disc + '%' : ''}</td>` : ''}${g ? `<td class="r">${l.taxable.toFixed(2)}</td><td class="r">${l.gst}%</td>` : ''}<td class="r">${l.amount.toFixed(2)}</td></tr>`).join('')}</tbody></table>
     <div class="d-foot">
       <div style="flex:1">
         <div class="words"><span class="lbl">Amount in words</span><br>${amountInWords(t.grand)}</div>
         ${d.reason ? `<div class="note"><b>Reason:</b> ${esc(d.reason)}</div>` : ''}
         ${d.notes ? `<div class="note" style="white-space:pre-line"><b>Notes:</b> ${esc(d.notes)}</div>` : ''}
         ${kind !== 'credits' && (S.bank || S.upi) ? `<div class="note" style="white-space:pre-line"><b>Payment details:</b>${S.upi ? '\nUPI: ' + esc(S.upi) : ''}${S.bank ? '\n' + esc(S.bank) : ''}</div>` : ''}
-        ${d.terms ? `<div class="note terms" style="white-space:pre-line"><b>Terms &amp; Conditions:</b>\n${esc(d.terms)}</div>` : ''}
+        ${d.terms ? `<div class="note" style="white-space:pre-line"><b>Terms:</b>\n${esc(d.terms)}</div>` : ''}
       </div>
       <div class="d-tot">
         <div><span>Items total</span><span>${money(t.sub)}</span></div>
         ${t.extra ? `<div><span>Discount</span><span>− ${money(t.extra)}</span></div>` : ''}
         ${g ? `<div><span>Taxable value</span><span>${money(t.taxable)}</span></div>${d.igst ? `<div><span>IGST</span><span>${money(t.tax)}</span></div>` : `<div><span>CGST</span><span>${money(half)}</span></div><div><span>SGST</span><span>${money(half)}</span></div>`}` : ''}
+        ${t.charges.freight ? `<div><span>Freight / transport</span><span>${money(t.charges.freight)}</span></div>` : ''}
+        ${t.charges.installation ? `<div><span>Installation</span><span>${money(t.charges.installation)}</span></div>` : ''}
+        ${t.charges.other ? `<div><span>Other charges</span><span>${money(t.charges.other)}</span></div>` : ''}
         ${Math.abs(t.roundOff) > 0.001 ? `<div><span>Round off</span><span>${t.roundOff > 0 ? '+' : '−'} ${money(Math.abs(t.roundOff))}</span></div>` : ''}
         <div class="g"><span>${kind === 'credits' ? 'Credit amount' : 'Total'}</span><span>${money(t.grand)}</span></div>
         ${!g && S.inclusiveNote ? `<div class="note" style="justify-content:flex-end">Rates inclusive of all taxes</div>` : ''}
@@ -858,13 +700,11 @@ VIEWS.payments = () => {
 // ----- products / stock -----
 const CATS = ['Drip lateral / Inline', 'Online dripper', 'Filter', 'Venturi / Fertigation', 'Mainline / PVC pipe', 'Sub-main / Flush', 'Fittings & accessories', 'Valves', 'Sprinkler / Rain hose', 'Installation / Service', 'Other'];
 const UNITS = ['Nos', 'Mtr', 'Roll', 'Set', 'Kg', 'Ltr', 'Pkt', 'Job'];
-const allCats = () => [...new Set([...live('products').map(p => p.category).filter(Boolean), ...CATS])];
-const allUnits = () => [...new Set([...live('products').map(p => p.unit).filter(Boolean), ...UNITS])];
 async function productDialog(p = {}) {
   const body = `<div class="form">
     <label class="f full">Item name *<input id="iName" value="${esc(p.name || '')}" placeholder="e.g. Rivulis 16mm Inline Lateral 40cm"></label>
-    <label class="f">Category<select id="iCat">${allCats().map(c => `<option ${p.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-    <label class="f">Unit<select id="iUnit">${allUnits().map(u => `<option ${p.unit === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
+    <label class="f">Category<select id="iCat">${CATS.map(c => `<option ${p.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label class="f">Unit<select id="iUnit">${UNITS.map(u => `<option ${p.unit === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
     <label class="f">Selling rate (incl. GST) *<input id="iRate" inputmode="decimal" value="${p.rate ?? ''}"></label>
     <label class="f">GST %<select id="iGst">${[5, 12, 18, 0].map(g => `<option value="${g}" ${num(p.gst ?? 5) === g ? 'selected' : ''}>${g}%</option>`).join('')}</select></label>
     <label class="f">Purchase rate (optional)<input id="iBuy" inputmode="decimal" value="${p.buy ?? ''}"></label>
@@ -898,7 +738,7 @@ async function stockDialog(pid = '') {
 }
 VIEWS.products = () => {
   setTitle('Stock / Items', `<button class="btn" id="stIn">${ico('plus')}<span class="lbl-t">Stock In</span></button><button class="btn primary" id="prAdd">${ico('plus')}<span class="lbl-t">New Item</span></button>`);
-  view().innerHTML = `<div class="toolbar"><input class="search" id="pq" placeholder="Search items" value="${esc(listState.pq || '')}"><select id="pcat" style="width:auto"><option value="">All categories</option>${allCats().map(c => `<option ${listState.pcat === c ? 'selected' : ''}>${c}</option>`).join('')}</select><div class="chips"><button class="chip ${listState.plow ? 'active' : ''}" id="plow">Low stock</button></div></div><div id="pBody"></div>`;
+  view().innerHTML = `<div class="toolbar"><input class="search" id="pq" placeholder="Search items" value="${esc(listState.pq || '')}"><select id="pcat" style="width:auto"><option value="">All categories</option>${CATS.map(c => `<option ${listState.pcat === c ? 'selected' : ''}>${c}</option>`).join('')}</select><div class="chips"><button class="chip ${listState.plow ? 'active' : ''}" id="plow">Low stock</button></div></div><div id="pBody"></div>`;
   const draw = () => {
     const q = (listState.pq || '').toLowerCase();
     const rows = live('products').filter(p => (!q || (p.name + ' ' + (p.hsn || '')).toLowerCase().includes(q)) && (!listState.pcat || p.category === listState.pcat) && (!listState.plow || (p.track !== false && stockOf(p.id) <= num(p.min)))).sort((a, b) => a.name.localeCompare(b.name));
@@ -920,7 +760,7 @@ VIEWS.product = ({ id }) => {
   const mv = [];
   if (num(p.opening)) mv.push({ date: '', label: 'Opening stock', q: num(p.opening) });
   live('stock').filter(m => m.productId === id).forEach(m => mv.push({ date: m.date, label: { in: 'Stock in', out: 'Stock out', set: 'Stock count adjustment' }[m.type] + (m.note ? ' · ' + m.note : ''), q: num(m.qty), sid: m.id }));
-  live('invoices').forEach(i => !i.oldBill && i.items.forEach(it => { if (it.productId === id) mv.push({ date: i.date, label: `Sold · ${i.number} · ${custName(i.customerId)}`, q: -num(it.qty), go: ['invoice', i.id] }); }));
+  live('invoices').forEach(i => i.items.forEach(it => { if (it.productId === id) mv.push({ date: i.date, label: `Sold · ${i.number} · ${custName(i.customerId)}`, q: -num(it.qty), go: ['invoice', i.id] }); }));
   live('credits').forEach(c => { if (c.restock) c.items.forEach(it => { if (it.productId === id) mv.push({ date: c.date, label: `Returned · ${c.number}`, q: num(it.qty), go: ['credit', c.id] }); }); });
   mv.sort((a, b) => a.date.localeCompare(b.date));
   let run = 0; mv.forEach(m => { run += m.q; m.bal = run; });
@@ -1053,13 +893,11 @@ VIEWS.settings = () => {
     <label class="f">UPI ID<input id="s_upi" value="${esc(S.upi)}" placeholder="name@okaxis"></label>
     <label class="f">Authorised signatory name<input id="s_signatory" value="${esc(S.signatory)}"></label>
     <label class="f full">Bank details (printed on bills)<textarea id="s_bank" placeholder="A/c name, A/c no, IFSC, Bank">${esc(S.bank)}</textarea></label>
-    <label class="f full">Logo (optional)<div style="display:flex;gap:10px;align-items:center;margin-top:4px">${logoSrc() ? `<img src="${logoSrc()}" style="height:64px;border:1px solid var(--border);border-radius:6px">` : ''}<input type="file" id="s_logo" accept="image/*" style="max-width:260px">${logoSrc() ? '<button class="btn sm" id="s_logo_rm">Remove</button>' : ''}</div></label>
+    <label class="f full">Logo (optional)<div style="display:flex;gap:10px;align-items:center;margin-top:4px">${S.logo ? `<img src="${S.logo}" style="height:48px;border:1px solid var(--border);border-radius:6px">` : ''}<input type="file" id="s_logo" accept="image/*" style="max-width:260px">${S.logo ? '<button class="btn sm" id="s_logo_rm">Remove</button>' : ''}</div></label>
   </div></div>
   <div class="card"><h3>Billing preferences</h3><div class="form">
     <label class="f">Default for new bills<select id="s_defaultGst"><option value="hide" ${S.defaultGst === 'hide' ? 'selected' : ''}>Hide GST (farmer bills)</option><option value="show" ${S.defaultGst === 'show' ? 'selected' : ''}>Show GST (tax invoice)</option></select></label>
-    <label class="f">Invoice prefix (non-GST bills)<input id="s_prefixInv" value="${esc(S.prefixInv)}"></label>
-    <label class="f">Old bill prefix<input id="s_prefixOld" value="${esc(S.prefixOld || 'OLD-')}"></label>
-    <label class="f">GST invoice prefix (blank = same)<input id="s_prefixInvGst" value="${esc(S.prefixInvGst || '')}"></label>
+    <label class="f">Invoice prefix<input id="s_prefixInv" value="${esc(S.prefixInv)}"></label>
     <label class="f">Quotation prefix<input id="s_prefixQuo" value="${esc(S.prefixQuo)}"></label>
     <label class="f">Credit note prefix<input id="s_prefixCn" value="${esc(S.prefixCn)}"></label>
     <label class="check full"><input type="checkbox" id="s_inclusiveNote" ${S.inclusiveNote ? 'checked' : ''}> Print “Rates inclusive of all taxes” on non-GST bills</label>
@@ -1086,7 +924,7 @@ VIEWS.settings = () => {
   <div class="card"><h3>Install as an app</h3><p class="small muted" style="margin:0">Android (Chrome): open the menu ⋮ → “Add to Home screen / Install app”. PC (Chrome or Edge): click the install icon in the address bar. After installing, the app opens even without internet.</p></div>
   </div>`;
   const collect = () => {
-    ['name', 'tagline', 'address', 'gstin', 'phone', 'email', 'state', 'upi', 'signatory', 'bank', 'defaultGst', 'prefixInv', 'prefixInvGst', 'prefixOld', 'prefixQuo', 'prefixCn', 'terms', 'quoteTerms'].forEach(k => S[k] = $('#s_' + k).value);
+    ['name', 'tagline', 'address', 'gstin', 'phone', 'email', 'state', 'upi', 'signatory', 'bank', 'defaultGst', 'prefixInv', 'prefixQuo', 'prefixCn', 'terms', 'quoteTerms'].forEach(k => S[k] = $('#s_' + k).value);
     S.inclusiveNote = $('#s_inclusiveNote').checked; S.showGstinOnNonGst = $('#s_showGstinOnNonGst').checked;
     const ny = { url: $('#y_url').value.trim().replace(/\/$/, ''), key: $('#y_key').value.trim(), email: $('#y_email').value.trim(), password: $('#y_password').value, auto: $('#y_auto').checked };
     if (ny.url !== Y.url || ny.email !== Y.email) { DB.meta.token = null; DB.meta.lastPull = 0; }
@@ -1100,7 +938,7 @@ VIEWS.settings = () => {
     rd.onload = () => { img.onload = () => { const c = document.createElement('canvas'); const sc = Math.min(1, 240 / Math.max(img.width, img.height)); c.width = img.width * sc; c.height = img.height * sc; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); collect(); S.logo = c.toDataURL('image/png'); saveSettings(); render(); }; img.src = rd.result; };
     rd.readAsDataURL(f);
   };
-  if ($('#s_logo_rm')) $('#s_logo_rm').onclick = () => { collect(); S.logo = 'none'; saveSettings(); render(); };
+  if ($('#s_logo_rm')) $('#s_logo_rm').onclick = () => { collect(); S.logo = ''; saveSettings(); render(); };
   $('#ySync').onclick = async () => { collect(); await syncNow(true); render(); };
   $('#syncHelp').onclick = e => { e.preventDefault(); syncHelp(); };
   $('#bExp').onclick = () => {
@@ -1110,13 +948,10 @@ VIEWS.settings = () => {
   $('#bImp').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     try {
-      let d = JSON.parse(await f.text());
-      const old = d.app !== 'pasumai-billing' && isOldBackup(d);
-      if (old) d = convertOldBackup(d);
+      const d = JSON.parse(await f.text());
       if (d.app !== 'pasumai-billing') throw new Error('bad');
-      const cnt = `${(d.customers || []).length} farmers, ${(d.products || []).length} items, ${(d.invoices || []).length} invoices, ${(d.quotations || []).length} quotations, ${(d.credits || []).length} credit notes, ${(d.payments || []).length} payments`;
-      if (!(await confirmBox('Restore backup', (old ? 'Backup from your previous billing app found.<br>' : `Backup from ${esc(d.exportedAt || '')}.<br>`) + `<b>${cnt}</b><br><br>These will be merged with the data on this device. Bill numbers, stock and balances are kept as they are.`, 'Merge data'))) return;
-      mergeIn(d, old);
+      if (!(await confirmBox('Restore backup', `Restore backup from ${esc(d.exportedAt || '')}? Records in the backup will be merged with this device (newer versions win).`, 'Restore'))) return;
+      mergeIn(d);
       KINDS.forEach(k => (d[k] || []).forEach(r => DB.meta.dirty[k + ':' + r.id] = 1));
       persist(); toast('Backup restored'); render();
     } catch (err) { toast('This is not a valid backup file'); }
@@ -1127,67 +962,12 @@ VIEWS.settings = () => {
     KINDS.forEach(k => DB[k] = []); DB.meta.dirty = {}; DB.meta.lastPull = 0; persist(); toast('All data cleared'); go('dashboard');
   };
 };
-function mergeIn(d, forceSettings) {
+function mergeIn(d) {
   KINDS.forEach(k => (d[k] || []).forEach(r => {
     const i = DB[k].findIndex(x => x.id === r.id);
     if (i < 0) DB[k].push(r); else if ((DB[k][i].updatedAt || 0) < (r.updatedAt || 0)) DB[k][i] = r;
   }));
-  if (d.settings && (forceSettings || (d.settings.updatedAt || 0) > (DB.settings.updatedAt || 0))) { const keep = DB.settings.sync; DB.settings = { ...DEFAULT_SETTINGS, ...DB.settings, ...d.settings, sync: keep }; if (forceSettings) saveSettings(); }
-}
-// ----- import from the previous billing app's backup format -----
-const isOldBackup = d => d && Array.isArray(d.docs) && Array.isArray(d.products) && Array.isArray(d.customers);
-function convertOldBackup(src) {
-  const t = now();
-  const out = { app: 'pasumai-billing', version: 1, exportedAt: new Date().toISOString(), customers: [], products: [], quotations: [], invoices: [], credits: [], payments: [], stock: [] };
-  const S = src.settings || {};
-  out.settings = { updatedAt: t };
-  [['bizName', 'name'], ['tagline', 'tagline'], ['gstin', 'gstin'], ['phone', 'phone'], ['upi', 'upi'], ['bank', 'bank'], ['signName', 'signatory'], ['terms', 'terms']].forEach(([a, b]) => { if (S[a]) out.settings[b] = S[a]; });
-  if (S.address) out.settings.address = S.address.replace(/, (Theni District)/, ',\n$1');
-  if (src.ui && typeof src.ui.gst === 'boolean') out.settings.defaultGst = src.ui.gst ? 'show' : 'hide';
-  // numbering series used by the old app
-  const docs = src.docs || [];
-  const series = type => { const sk = docs.filter(x => x.type === type && x.sk && String(x.no).startsWith(x.sk + '/')).map(x => x.sk); return sk.length ? sk[sk.length - 1] + '/' : null; };
-  const bos = docs.find(x => x.type === 'invoice' && !x.gst && String(x.no).startsWith((x.sk || '#') + '/'));
-  const gstInv = docs.find(x => x.type === 'invoice' && x.gst && String(x.no).startsWith((x.sk || '#') + '/'));
-  if (bos) out.settings.prefixInv = bos.sk + '/';
-  const gsk = gstInv ? gstInv.sk : (docs.find(x => x.type === 'invoice' && x.gst) || {}).sk;
-  if (gsk) out.settings.prefixInvGst = gsk + '/';
-  if (series('credit')) out.settings.prefixCn = series('credit');
-  if (docs.some(x => x.type === 'quote' && /^QT-/.test(x.no))) out.settings.prefixQuo = 'QT-';
-  (src.customers || []).forEach(c => out.customers.push({ id: c.id, name: c.name || 'Farmer', phone: c.mobile || '', village: c.village || '', address: c.address || '', gstin: c.gstin || '', state: 'Tamil Nadu', opening: 0, updatedAt: t }));
-  const custIds = new Set(out.customers.map(c => c.id));
-  const conv = x => {
-    if (!custIds.has(x.cid) && x.cust) { out.customers.push({ id: x.cid, name: x.cust.name, phone: x.cust.mobile || '', village: x.cust.village || '', gstin: x.cust.gstin || '', state: 'Tamil Nadu', opening: 0, updatedAt: t }); custIds.add(x.cid); }
-    const items = (x.items || []).map(i => ({ name: i.name, productId: i.pid || '', qty: num(i.qty), rate: num(i.rate), disc: num(i.disc), dt: i.dt === '%' ? '%' : '₹', gst: num(i.gst ?? 5), unit: i.unit || '', hsn: i.hsn || '' }));
-    if (num(x.freight)) items.push({ name: 'Freight / Transport charges', productId: '', qty: 1, rate: num(x.freight), disc: 0, dt: '₹', gst: 5, unit: '', hsn: '' });
-    if (num(x.install)) items.push({ name: 'Installation charges', productId: '', qty: 1, rate: num(x.install), disc: 0, dt: '₹', gst: 5, unit: '', hsn: '' });
-    const gross = items.reduce((s, i) => s + lineAmt(i), 0);
-    const od = x.od || {}; const discount = od.t === '%' ? gross * num(od.v) / 100 : num(od.v);
-    const doc = { id: x.id, number: String(x.no || ''), date: x.date, customerId: x.cid, items, discount: r2(discount), showGst: !!x.gst, igst: !!x.igst, notes: x.notes || '', terms: '', createdAt: x.created || t, updatedAt: t };
-    return doc;
-  };
-  docs.forEach(x => {
-    const doc = conv(x);
-    if (x.type === 'invoice') { doc.dueDate = x.valid || ''; doc.terms = S.terms || ''; if (x.fromQuote) doc.fromQuote = x.fromQuote; out.invoices.push(doc); }
-    else if (x.type === 'quote') { doc.validTill = x.valid || ''; if (x.status === 'converted' && x.convertedTo) { doc.convertedTo = x.convertedTo; const tgt = docs.find(y => y.id === x.convertedTo); doc.convertedNumber = tgt ? String(tgt.no) : ''; } out.quotations.push(doc); }
-    else if (x.type === 'credit') { doc.invoiceId = x.refId || ''; doc.reason = x.notes || ''; doc.notes = ''; doc.restock = (src.stockLog || []).some(s => s.type === 'return' && s.ref === x.id); out.credits.push(doc); }
-  });
-  (src.payments || []).forEach(p => {
-    const al = (p.alloc || []).filter(a => num(a.amt) > 0);
-    const base = { customerId: p.cid, date: p.date, mode: p.mode || 'Cash', note: (p.note || '').replace(/^Imported from Invoiceeo\s*/, '').trim(), updatedAt: t };
-    if (!al.length) out.payments.push({ id: p.id, ...base, invoiceId: '', amount: num(p.amt) });
-    else { al.forEach((a, k) => out.payments.push({ id: al.length > 1 ? p.id + '_' + k : p.id, ...base, invoiceId: a.docId, amount: num(a.amt) })); const rest = num(p.amt) - al.reduce((s, a) => s + num(a.amt), 0); if (rest > 0.009) out.payments.push({ id: p.id + '_r', ...base, invoiceId: '', amount: r2(rest) }); }
-  });
-  // stock: keep purchases and manual corrections as history; opening is set so current stock matches exactly
-  (src.stockLog || []).filter(s => s.type === 'purchase' || s.type === 'adjust').forEach(s => out.stock.push({ id: s.id, productId: s.pid, qty: num(s.qty), date: s.date, type: s.type === 'purchase' ? 'in' : (num(s.qty) < 0 ? 'out' : 'in'), note: s.note || '', updatedAt: t }));
-  (src.products || []).forEach(p => {
-    let moves = 0, sold = 0, ret = 0;
-    out.stock.forEach(m => { if (m.productId === p.id) moves += m.qty; });
-    out.invoices.forEach(i => i.items.forEach(it => { if (it.productId === p.id) sold += it.qty; }));
-    out.credits.forEach(c => { if (c.restock) c.items.forEach(it => { if (it.productId === p.id) ret += it.qty; }); });
-    out.products.push({ id: p.id, name: p.name, category: p.cat || 'Other', unit: p.unit || 'Nos', hsn: p.hsn || '', gst: num(p.gst ?? 5), buy: num(p.cost), rate: num(p.price), opening: r2(num(p.stock) - moves + sold - ret), min: num(p.low), track: true, updatedAt: t });
-  });
-  return out;
+  if (d.settings && (d.settings.updatedAt || 0) > (DB.settings.updatedAt || 0)) { const keep = DB.settings.sync; DB.settings = { ...DEFAULT_SETTINGS, ...d.settings, sync: keep }; }
 }
 function syncHelp() {
   modal('Set up free cloud sync', `<ol style="padding-left:18px;margin:0;line-height:1.6">
@@ -1265,7 +1045,7 @@ async function syncNow(manual) {
     keys.forEach(k => delete DB.meta.dirty[k]);
     DB.meta.lastPull = Math.max(maxSeen, 0);
     syncState.last = now(); syncState.msg = `Synced ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} · ↑${payload.length} ↓${pulled}`;
-    try { if (idb.db) await idb.set('db', DB); } catch (e) { }
+    
     if (manual) toast('Sync complete');
     if (pulled && route.view !== 'editor') render();
   } catch (e) {
@@ -1313,8 +1093,6 @@ function loadDemo() {
 // ---------- boot ----------
 (async function boot() {
   await loadDB();
-  try { const t = '__t'; localStorage.setItem(t, '1'); localStorage.removeItem(t); } catch (e) { if (!idb.db) storageOK = false; }
-  if (!idb.db) { try { localStorage.getItem('x'); } catch (e) { storageOK = false; } }
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
   document.addEventListener('click', e => { const sb = $('#sidebar'); if (sb.classList.contains('open') && !sb.contains(e.target) && !e.target.closest('#menuBtn') && !e.target.closest('.bottom-nav')) sb.classList.remove('open'); });
   window.addEventListener('online', () => { netStatus(); syncNow(false); });
@@ -1322,5 +1100,4 @@ function loadDemo() {
   netStatus();
   render();
   if (syncConfigured()) syncNow(false);
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
 })();
