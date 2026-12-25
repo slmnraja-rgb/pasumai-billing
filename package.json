@@ -1,0 +1,51 @@
+{
+  "name": "pasumai-agri-tech",
+  "version": "1.0.0",
+  "description": "PASUMAI AGRI TECH offline-first billing and stock application",
+  "main": "electron-main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "in.pasumaiagritech.billing",
+    "productName": "PASUMAI AGRI TECH",
+    "asar": true,
+    "files": [
+      "index.html",
+      "app.js",
+      "logo.js",
+      "styles.css",
+      "manifest.json",
+      "icon-192.png",
+      "icon-512.png",
+      "electron-main.cjs"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon-512.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PASUMAI AGRI TECH"
+    }
+  }
+}
