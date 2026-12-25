@@ -1051,16 +1051,23 @@ function syncHelp() {
   <li>Open <b>Authentication → Users → Add user</b>. Enter your email and a password, tick “Auto confirm”.</li>
   <li>Open <b>Project Settings → API</b>. Copy the <b>Project URL</b> and the <b>anon public key</b> into this app.</li>
   <li>Enter the same email and password here, then press “Save &amp; sync now”. Do the same on your phone and PC.</li></ol>
-  <textarea readonly style="margin-top:12px;font-family:monospace;font-size:12px;min-height:150px" onclick="this.select()">create table if not exists pat_records (
-  id text primary key,
+  <textarea readonly style="margin-top:12px;font-family:monospace;font-size:12px;min-height:150px" onclick="this.select()">create table if not exists public.pat_records (
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  id text not null,
   kind text not null,
   data jsonb not null,
-  updated_at bigint not null
+  updated_at bigint not null,
+  primary key (owner_id, id)
 );
-create index if not exists pat_records_upd on pat_records(updated_at);
-alter table pat_records enable row level security;
-create policy "owner only" on pat_records for all
-  to authenticated using (true) with check (true);</textarea>
+create index if not exists pat_records_owner_upd on public.pat_records(owner_id, updated_at);
+alter table public.pat_records enable row level security;
+drop policy if exists "owner only" on public.pat_records;
+drop policy if exists "pat_records_owner_access" on public.pat_records;
+create policy "pat_records_owner_access" on public.pat_records
+  for all to authenticated
+  using ((select auth.uid()) = owner_id)
+  with check ((select auth.uid()) = owner_id);
+grant select, insert, update, delete on public.pat_records to authenticated;</textarea>
   <p class="small muted">The free plan is enough for many years of bills. Only users you add in step 4 can read your data. Supabase pauses free projects after 7 days of no use; just open the app weekly, or press “Restore project” in Supabase.</p>`, [{ label: 'Close', value: true }]);
 }
 
@@ -1071,12 +1078,13 @@ function syncConfigured() { const y = DB.settings.sync; return y.url && y.key &&
 function scheduleSync() { if (!syncConfigured() || !DB.settings.sync.auto) return; clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(false), 2500); }
 async function sbAuth() {
   const y = DB.settings.sync;
-  if (DB.meta.token && DB.meta.tokenExp > now() + 60000) return DB.meta.token;
+  if (DB.meta.token && DB.meta.tokenExp > now() + 60000 && DB.meta.syncUserId) return { token: DB.meta.token, userId: DB.meta.syncUserId };
   const r = await fetch(`${y.url}/auth/v1/token?grant_type=password`, { method: 'POST', headers: { apikey: y.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: y.email, password: y.password }) });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error_description || j.msg || 'Login failed');
-  DB.meta.token = j.access_token; DB.meta.tokenExp = now() + (j.expires_in || 3600) * 1000;
-  return j.access_token;
+  if (!j.user?.id) throw new Error('Supabase did not return the signed-in user ID');
+  DB.meta.token = j.access_token; DB.meta.tokenExp = now() + (j.expires_in || 3600) * 1000; DB.meta.syncUserId = j.user.id;
+  return { token: j.access_token, userId: j.user.id };
 }
 async function syncNow(manual) {
   if (!syncConfigured()) { if (manual) toast('Enter Supabase details first'); return; }
@@ -1084,12 +1092,12 @@ async function syncNow(manual) {
   if (syncState.busy) return;
   syncState.busy = true; syncState.msg = 'Syncing…'; renderSyncBox();
   try {
-    const y = DB.settings.sync, tok = await sbAuth();
+    const y = DB.settings.sync, auth = await sbAuth(), tok = auth.token, ownerId = auth.userId;
     const H = { apikey: y.key, Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' };
     // pull
     const since = DB.meta.lastPull || 0; let maxSeen = since, pulled = 0, offset = 0;
     while (true) {
-      const r = await fetch(`${y.url}/rest/v1/pat_records?select=id,kind,data,updated_at&updated_at=gt.${since}&order=updated_at.asc&limit=1000&offset=${offset}`, { headers: H });
+      const r = await fetch(`${y.url}/rest/v1/pat_records?select=id,kind,data,updated_at&owner_id=eq.${ownerId}&updated_at=gt.${since}&order=updated_at.asc&limit=1000&offset=${offset}`, { headers: H });
       if (!r.ok) throw new Error('Read failed (' + r.status + '). Did you run the setup SQL?');
       const rows = await r.json();
       rows.forEach(row => {
@@ -1108,12 +1116,12 @@ async function syncNow(manual) {
     const keys = Object.keys(DB.meta.dirty);
     const payload = keys.map(k => {
       const [kind, ...rest] = k.split(':'); const id = rest.join(':');
-      if (kind === 'settings') { const s = { ...DB.settings, sync: { url: '', key: '', email: '', password: '', auto: true } }; return { id: k, kind, data: s, updated_at: now() }; }
+      if (kind === 'settings') { const s = { ...DB.settings, sync: { url: '', key: '', email: '', password: '', auto: true } }; return { owner_id: ownerId, id: k, kind, data: s, updated_at: now() }; }
       const rec = DB[kind]?.find(x => x.id === id); if (!rec) return null;
-      return { id: k, kind, data: rec, updated_at: now() };
+      return { owner_id: ownerId, id: k, kind, data: rec, updated_at: now() };
     }).filter(Boolean);
     for (let i = 0; i < payload.length; i += 500) {
-      const r = await fetch(`${y.url}/rest/v1/pat_records?on_conflict=id`, { method: 'POST', headers: { ...H, Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(payload.slice(i, i + 500)) });
+      const r = await fetch(`${y.url}/rest/v1/pat_records?on_conflict=owner_id,id`, { method: 'POST', headers: { ...H, Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(payload.slice(i, i + 500)) });
       if (!r.ok) { const t = await r.text(); throw new Error('Upload failed: ' + t.slice(0, 120)); }
     }
     keys.forEach(k => delete DB.meta.dirty[k]);
