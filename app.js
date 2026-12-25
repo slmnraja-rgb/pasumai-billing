@@ -1079,9 +1079,13 @@ function scheduleSync() { if (!syncConfigured() || !DB.settings.sync.auto) retur
 async function sbAuth() {
   const y = DB.settings.sync;
   if (DB.meta.token && DB.meta.tokenExp > now() + 60000 && DB.meta.syncUserId) return { token: DB.meta.token, userId: DB.meta.syncUserId };
-  const r = await fetch(`${y.url}/auth/v1/token?grant_type=password`, { method: 'POST', headers: { apikey: y.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: y.email, password: y.password }) });
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error_description || j.msg || j.message || j.error || ('Login failed (' + r.status + ')'));
+  const r = await fetch(`${y.url}/auth/v1/token?grant_type=password`, { method: 'POST', cache: 'no-store', headers: { apikey: y.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: y.email, password: y.password }) });
+  const raw = await r.text();
+  let j = {}; try { j = raw ? JSON.parse(raw) : {}; } catch (_) {}
+  if (!r.ok) {
+    const detail = j.error_description || j.msg || j.message || j.error || raw || 'No error details returned';
+    throw new Error(`Supabase sign-in rejected (HTTP ${r.status}): ${String(detail).slice(0, 220)}`);
+  }
   if (!j.user?.id) throw new Error('Supabase did not return the signed-in user ID');
   DB.meta.token = j.access_token; DB.meta.tokenExp = now() + (j.expires_in || 3600) * 1000; DB.meta.syncUserId = j.user.id;
   return { token: j.access_token, userId: j.user.id };
