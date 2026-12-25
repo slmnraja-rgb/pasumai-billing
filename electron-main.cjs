@@ -68,8 +68,8 @@ function createWindow() {
 
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', event => {
-    event.preventDefault();
+  win.webContents.on('will-navigate', (event, navigationUrl) => {
+    if (!navigationUrl.startsWith('pasumai://app/')) event.preventDefault();
   });
   win.loadURL('pasumai://app/index.html');
 }
