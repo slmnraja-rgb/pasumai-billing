@@ -70,9 +70,83 @@ let DB = { settings: { ...DEFAULT_SETTINGS }, meta: { dirty: {}, lastPull: 0, to
 KINDS.forEach(k => DB[k] = []);
 let storageOK = true;
 
-const idb = { db: null };
-async function loadDB() { storageOK = false; }
-function persist() { scheduleSync(); }
+const idb = { db: null, ready: false };
+let persistQueue = Promise.resolve();
+const IDB_NAME = 'pasumai-agri-tech';
+const IDB_STORE = 'app_state';
+
+function openLocalDB() {
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) return reject(new Error('This browser does not support local database storage.'));
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+    };
+    req.onsuccess = () => {
+      idb.db = req.result;
+      idb.db.onversionchange = () => idb.db.close();
+      resolve(idb.db);
+    };
+    req.onerror = () => reject(req.error || new Error('Could not open local database.'));
+    req.onblocked = () => reject(new Error('Local database upgrade is blocked by another open tab.'));
+  });
+}
+function readLocalState() {
+  return new Promise((resolve, reject) => {
+    const tx = idb.db.transaction(IDB_STORE, 'readonly');
+    const req = tx.objectStore(IDB_STORE).get('main');
+    req.onsuccess = () => resolve(req.result ? req.result.data : null);
+    req.onerror = () => reject(req.error || new Error('Could not read saved data.'));
+    tx.onabort = () => reject(tx.error || new Error('Could not read saved data.'));
+  });
+}
+function writeLocalState(snapshot) {
+  return new Promise((resolve, reject) => {
+    const tx = idb.db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put({ id: 'main', data: snapshot });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Could not save data.'));
+    tx.onabort = () => reject(tx.error || new Error('Could not save data.'));
+  });
+}
+function stateSnapshot() {
+  return JSON.parse(JSON.stringify({
+    settings: DB.settings, meta: DB.meta,
+    ...Object.fromEntries(KINDS.map(k => [k, DB[k]]))
+  }));
+}
+async function loadDB() {
+  try {
+    await openLocalDB();
+    const saved = await readLocalState();
+    if (saved && typeof saved === 'object') {
+      DB.settings = { ...DEFAULT_SETTINGS, ...(saved.settings || {}), sync: { ...DEFAULT_SETTINGS.sync, ...(saved.settings?.sync || {}) } };
+      DB.meta = { ...DB.meta, ...(saved.meta || {}), dirty: { ...(saved.meta?.dirty || {}) } };
+      KINDS.forEach(k => { DB[k] = Array.isArray(saved[k]) ? saved[k] : []; });
+    } else {
+      await writeLocalState(stateSnapshot());
+    }
+    idb.ready = true;
+    storageOK = true;
+  } catch (e) {
+    idb.ready = false;
+    storageOK = false;
+    console.error('Local database unavailable:', e);
+  }
+}
+function persist() {
+  scheduleSync();
+  if (!idb.ready || !idb.db) return;
+  const snapshot = stateSnapshot();
+  persistQueue = persistQueue.then(() => writeLocalState(snapshot)).catch(e => {
+    storageOK = false;
+    console.error('Could not persist billing data:', e);
+    renderBanner();
+    renderSyncBox();
+  });
+  return persistQueue;
+}
 const live = k => DB[k].filter(x => !x.deleted);
 const byId = (k, id) => DB[k].find(x => x.id === id && !x.deleted);
 function upsert(kind, rec) {
@@ -1093,6 +1167,9 @@ function loadDemo() {
 // ---------- boot ----------
 (async function boot() {
   await loadDB();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('./sw.js').catch(e => console.warn('Offline app setup unavailable:', e));
+  }
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
   document.addEventListener('click', e => { const sb = $('#sidebar'); if (sb.classList.contains('open') && !sb.contains(e.target) && !e.target.closest('#menuBtn') && !e.target.closest('.bottom-nav')) sb.classList.remove('open'); });
   window.addEventListener('online', () => { netStatus(); syncNow(false); });
