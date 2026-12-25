@@ -1081,7 +1081,7 @@ async function sbAuth() {
   if (DB.meta.token && DB.meta.tokenExp > now() + 60000 && DB.meta.syncUserId) return { token: DB.meta.token, userId: DB.meta.syncUserId };
   const r = await fetch(`${y.url}/auth/v1/token?grant_type=password`, { method: 'POST', headers: { apikey: y.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: y.email, password: y.password }) });
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error_description || j.msg || 'Login failed');
+  if (!r.ok) throw new Error(j.error_description || j.msg || j.message || j.error || ('Login failed (' + r.status + ')'));
   if (!j.user?.id) throw new Error('Supabase did not return the signed-in user ID');
   DB.meta.token = j.access_token; DB.meta.tokenExp = now() + (j.expires_in || 3600) * 1000; DB.meta.syncUserId = j.user.id;
   return { token: j.access_token, userId: j.user.id };
