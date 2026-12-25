@@ -1,4 +1,4 @@
-const CACHE = "pasumai-billing-v6";
+const CACHE = "pasumai-billing-v7";
 const FILES = ['./', './index.html', './logo.js', './app.js', './styles.css', './manifest.json', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
