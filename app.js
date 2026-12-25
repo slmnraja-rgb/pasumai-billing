@@ -1078,8 +1078,9 @@ function syncConfigured() { const y = DB.settings.sync; return y.url && y.key &&
 function scheduleSync() { if (!syncConfigured() || !DB.settings.sync.auto) return; clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(false), 2500); }
 async function sbAuth() {
   const y = DB.settings.sync;
+  const baseUrl = y.url.trim().replace(/\\/+$/, '').replace(/\\/rest\\/v1$/i, '');
   if (DB.meta.token && DB.meta.tokenExp > now() + 60000 && DB.meta.syncUserId) return { token: DB.meta.token, userId: DB.meta.syncUserId };
-  const r = await fetch(`${y.url}/auth/v1/token?grant_type=password`, { method: 'POST', cache: 'no-store', headers: { apikey: y.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: y.email, password: y.password }) });
+  const r = await fetch(`${baseUrl}/auth/v1/token?grant_type=password`, { method: 'POST', cache: 'no-store', headers: { apikey: y.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: y.email, password: y.password }) });
   const raw = await r.text();
   let j = {}; try { j = raw ? JSON.parse(raw) : {}; } catch (_) {}
   if (!r.ok) {
@@ -1096,12 +1097,12 @@ async function syncNow(manual) {
   if (syncState.busy) return;
   syncState.busy = true; syncState.msg = 'Syncing…'; renderSyncBox();
   try {
-    const y = DB.settings.sync, auth = await sbAuth(), tok = auth.token, ownerId = auth.userId;
+    const y = DB.settings.sync, baseUrl = y.url.trim().replace(/\\/+$/, '').replace(/\\/rest\\/v1$/i, ''), auth = await sbAuth(), tok = auth.token, ownerId = auth.userId;
     const H = { apikey: y.key, Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' };
     // pull
     const since = DB.meta.lastPull || 0; let maxSeen = since, pulled = 0, offset = 0;
     while (true) {
-      const r = await fetch(`${y.url}/rest/v1/pat_records?select=id,kind,data,updated_at&owner_id=eq.${ownerId}&updated_at=gt.${since}&order=updated_at.asc&limit=1000&offset=${offset}`, { headers: H });
+      const r = await fetch(`${baseUrl}/rest/v1/pat_records?select=id,kind,data,updated_at&owner_id=eq.${ownerId}&updated_at=gt.${since}&order=updated_at.asc&limit=1000&offset=${offset}`, { headers: H });
       if (!r.ok) throw new Error('Read failed (' + r.status + '). Did you run the setup SQL?');
       const rows = await r.json();
       rows.forEach(row => {
