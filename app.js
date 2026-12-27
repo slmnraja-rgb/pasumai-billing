@@ -448,8 +448,8 @@ VIEWS.dashboard = () => {
 };
 
 function bindCommon() {
-  $('[data-new]').forEach(b => b.onclick = () => { draft = null; go('editor', { kind: b.dataset.new }); });
-  $('[data-newold]').forEach(b => b.onclick = () => { draft = null; go('editor', { kind: 'invoices', old: 1 }); });
+  $$('[data-new]').forEach(b => b.onclick = () => { draft = null; go('editor', { kind: b.dataset.new }); });
+  $$('[data-newold]').forEach(b => b.onclick = () => { draft = null; go('editor', { kind: 'invoices', old: 1 }); });
   $$('[data-open-inv]').forEach(b => b.onclick = () => go('invoice', { id: b.dataset.openInv }));
   $$('[data-open-cust]').forEach(b => b.onclick = () => go('customer', { id: b.dataset.openCust }));
   $$('[data-open-prod]').forEach(b => b.onclick = () => go('product', { id: b.dataset.openProd }));
