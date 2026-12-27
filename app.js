@@ -650,6 +650,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
     d.freight = num(d.freight); d.installation = num(d.installation); d.other = num(d.other);
     const recv = num(d._recv), mode = d._mode;
     const rec = { ...d }; delete rec._key; delete rec._recv; delete rec._mode;
+    if (kind === 'invoices' && !id && !rec.oldBill) rec.previousBalance = Math.max(0, num(balances().cust[rec.customerId]?.balance));
     if (!rec.createdAt) rec.createdAt = now();
     upsert(kind, rec);
     if (kind === 'invoices' && rec.fromQuote) { const q = byId('quotations', rec.fromQuote); if (q && q.convertedTo !== rec.id) { q.convertedTo = rec.id; q.convertedNumber = rec.number; upsert('quotations', q); } }
@@ -754,6 +755,7 @@ function docHTML(kind, d) {
         ${t.charges.installation ? `<div><span>Installation</span><span>${money(t.charges.installation)}</span></div>` : ''}
         ${t.charges.other ? `<div><span>Other charges</span><span>${money(t.charges.other)}</span></div>` : ''}
         ${Math.abs(t.roundOff) > 0.001 ? `<div><span>Round off</span><span>${t.roundOff > 0 ? '+' : '−'} ${money(Math.abs(t.roundOff))}</span></div>` : ''}
+        ${kind === 'invoices' && num(d.previousBalance) > 0.5 ? `<div><span>Previous outstanding</span><span>${money(d.previousBalance)}</span></div>` : ''}
         <div class="g"><span>${kind === 'credits' ? 'Credit amount' : 'Total'}</span><span>${money(t.grand)}</span></div>
         ${!g && S.inclusiveNote ? `<div class="note" style="justify-content:flex-end">Rates inclusive of all taxes</div>` : ''}
         <div class="sign">For <b>${esc(S.name)}</b><br><br><br>${esc(S.signatory || 'Authorised Signatory')}</div>
@@ -777,6 +779,7 @@ function whatsappDoc(kind, d) {
   const lines = t.lines.map(l => `• ${l.name} – ${l.qty} ${l.unit || ''} × ${r2(l.rate)} = ₹${l.amount.toFixed(2)}`).join('\n');
   const label = { invoices: 'Invoice', quotations: 'Quotation', credits: 'Credit Note' }[kind];
   let msg = `Vanakkam ${c.name || ''},\n\n${label} *${d.number}* dated ${fmtDate(d.date)} from *${S.name}*\n\n${lines}\n\n*Total: ${money(t.grand)}*`;
+  if (kind === 'invoices' && num(d.previousBalance) > 0.5) msg += `\nPrevious outstanding: ${money(d.previousBalance)}`;
   if (bal && bal.balance > 0.5) msg += `\nBalance due: ${money(bal.balance)}`;
   if (kind !== 'credits' && S.upi) msg += `\n\nPay by UPI: ${S.upi}`;
   msg += `\n\nThank you,\n${S.name}\n${S.phone}`;
