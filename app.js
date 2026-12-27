@@ -60,7 +60,7 @@ const DEFAULT_SETTINGS = {
   gstin: '33BDIPR5193K1Z1', phone: '7010382793', email: '', state: 'Tamil Nadu (33)',
   upi: '', bank: '', signatory: '', logo: '',
   defaultGst: 'hide', showGstinOnNonGst: false, inclusiveNote: true,
-  prefixInv: 'INV-', prefixQuo: 'QT-', prefixCn: 'CN-',
+  prefixInv: 'INV-', prefixOld: 'OLD-', prefixQuo: 'QT-', prefixCn: 'CN-',
   terms: 'Goods once sold cannot be taken back.\nSubject to Theni jurisdiction.',
   quoteTerms: 'Quotation valid for 15 days.\nInstallation charges extra unless mentioned.',
   sync: { url: '', key: '', email: '', password: '', auto: true },
@@ -166,10 +166,14 @@ function remove(kind, id) {
 }
 function saveSettings() { DB.settings.updatedAt = now(); DB.meta.dirty['settings:settings'] = 1; persist(); }
 
-function nextNumber(kind) {
-  const pref = kind === 'invoices' ? DB.settings.prefixInv : kind === 'quotations' ? DB.settings.prefixQuo : DB.settings.prefixCn;
+function nextNumber(kind, old = false) {
+  const pref = old ? (DB.settings.prefixOld || 'OLD-') : kind === 'invoices' ? DB.settings.prefixInv : kind === 'quotations' ? DB.settings.prefixQuo : DB.settings.prefixCn;
   let max = 0;
-  DB[kind].forEach(d => { const m = String(d.number || '').match(/(\d+)\s*$/); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+  DB[kind].forEach(d => {
+    if (kind === 'invoices' && !!d.oldBill !== !!old) return;
+    const m = String(d.number || '').match(/(\d+)\s*$/);
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  });
   return pref + String(max + 1).padStart(4, '0');
 }
 
@@ -226,7 +230,7 @@ function stockOf(pid) {
   const p = byId('products', pid); if (!p) return 0;
   let s = num(p.opening);
   live('stock').forEach(m => { if (m.productId === pid) s += num(m.qty); });
-  live('invoices').forEach(i => (i.items || []).forEach(it => { if (it.productId === pid) s -= num(it.qty); }));
+  live('invoices').forEach(i => { if (!i.oldBill) (i.items || []).forEach(it => { if (it.productId === pid) s -= num(it.qty); }); });
   live('credits').forEach(c => { if (c.restock) (c.items || []).forEach(it => { if (it.productId === pid) s += num(it.qty); }); });
   return r2(s);
 }
@@ -444,7 +448,8 @@ VIEWS.dashboard = () => {
 };
 
 function bindCommon() {
-  $$('[data-new]').forEach(b => b.onclick = () => { draft = null; go('editor', { kind: b.dataset.new }); });
+  $('[data-new]').forEach(b => b.onclick = () => { draft = null; go('editor', { kind: b.dataset.new }); });
+  $('[data-newold]').forEach(b => b.onclick = () => { draft = null; go('editor', { kind: 'invoices', old: 1 }); });
   $$('[data-open-inv]').forEach(b => b.onclick = () => go('invoice', { id: b.dataset.openInv }));
   $$('[data-open-cust]').forEach(b => b.onclick = () => go('customer', { id: b.dataset.openCust }));
   $$('[data-open-prod]').forEach(b => b.onclick = () => go('product', { id: b.dataset.openProd }));
@@ -460,18 +465,18 @@ const DOCK = {
 let listState = { q: '', f: 'all' };
 function docList(kind) {
   const K = DOCK[kind];
-  setTitle(K.title, `<button class="btn primary" data-new="${kind}">${ico('plus')}<span class="lbl-t">New ${K.one}</span></button>`);
+  setTitle(K.title, `${kind === 'invoices' ? `<button class="btn" data-newold="1">${ico('plus')}<span class="lbl-t">Old Bill</span></button>` : ''}<button class="btn primary" data-new="${kind}">${ico('plus')}<span class="lbl-t">New ${K.one}</span></button>`);
   const bal = balances();
-  const filters = kind === 'invoices' ? [['all', 'All'], ['unpaid', 'Unpaid'], ['partial', 'Partly paid'], ['overdue', 'Overdue'], ['paid', 'Paid']] : kind === 'quotations' ? [['all', 'All'], ['open', 'Open'], ['conv', 'Converted']] : [['all', 'All']];
+  const filters = kind === 'invoices' ? [['all', 'All'], ['unpaid', 'Unpaid'], ['partial', 'Partly paid'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['old', 'Old bills']] : kind === 'quotations' ? [['all', 'All'], ['open', 'Open'], ['conv', 'Converted']] : [['all', 'All']];
   const status = d => kind === 'invoices' ? invStatus(d, bal) : kind === 'quotations' ? (d.convertedTo ? 'conv' : 'open') : '';
   const draw = () => {
     const q = listState.q.toLowerCase();
     let rows = live(kind).filter(d => {
       const c = byId('customers', d.customerId) || {};
-      return (!q || [d.number, c.name, c.phone, c.village].join(' ').toLowerCase().includes(q)) && (listState.f === 'all' || status(d) === listState.f || (listState.f === 'unpaid' && status(d) === 'overdue'));
+      return (!q || [d.number, c.name, c.phone, c.village].join(' ').toLowerCase().includes(q)) && (listState.f === 'all' || status(d) === listState.f || (listState.f === 'unpaid' && status(d) === 'overdue') || (listState.f === 'old' && d.oldBill));
     }).sort((a, b) => (b.date + b.number).localeCompare(a.date + a.number));
     const total = rows.reduce((s, d) => s + docTotal(d), 0);
-    $('#listBody').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Number</th><th>Date</th><th>Farmer</th><th class="hide-m">Type</th><th class="num">Amount</th>${kind === 'invoices' ? '<th class="num hide-m">Balance</th>' : ''}${kind !== 'credits' ? '<th>Status</th>' : ''}</tr></thead><tbody>${rows.map(d => `<tr class="click" data-id="${d.id}"><td class="b">${esc(d.number)}</td><td>${fmtDate(d.date)}</td><td>${esc(custName(d.customerId))}</td><td class="hide-m"><span class="badge ${d.showGst ? 'gst' : 'nogst'}">${d.showGst ? 'GST' : 'Non-GST'}</span></td><td class="num">${money(docTotal(d))}</td>${kind === 'invoices' ? `<td class="num hide-m">${money(bal.inv[d.id]?.balance || 0)}</td>` : ''}${kind !== 'credits' ? `<td><span class="badge ${status(d)}">${STATUS_LBL[status(d)]}</span></td>` : ''}</tr>`).join('')}</tbody></table></div><div class="small muted" style="margin-top:8px">${rows.length} records · Total ${money(total)}</div>` : `<div class="card empty"><b>No ${K.title.toLowerCase()} found</b>${live(kind).length ? 'Try a different search or filter.' : `Create your first ${K.one.toLowerCase()}.`}<br><button class="btn primary" data-new="${kind}">New ${K.one}</button></div>`;
+    $('#listBody').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Number</th><th>Date</th><th>Farmer</th><th class="hide-m">Type</th><th class="num">Amount</th>${kind === 'invoices' ? '<th class="num hide-m">Balance</th>' : ''}${kind !== 'credits' ? '<th>Status</th>' : ''}</tr></thead><tbody>${rows.map(d => `<tr class="click" data-id="${d.id}"><td class="b">${esc(d.number)}${d.oldBill ? ' <span class="badge old">Old</span>' : ''}</td><td>${fmtDate(d.date)}</td><td>${esc(custName(d.customerId))}</td><td class="hide-m"><span class="badge ${d.showGst ? 'gst' : 'nogst'}">${d.showGst ? 'GST' : 'Non-GST'}</span></td><td class="num">${money(docTotal(d))}</td>${kind === 'invoices' ? `<td class="num hide-m">${money(bal.inv[d.id]?.balance || 0)}</td>` : ''}${kind !== 'credits' ? `<td><span class="badge ${status(d)}">${STATUS_LBL[status(d)]}</span></td>` : ''}</tr>`).join('')}</tbody></table></div><div class="small muted" style="margin-top:8px">${rows.length} records · Total ${money(total)}</div>` : `<div class="card empty"><b>No ${K.title.toLowerCase()} found</b>${live(kind).length ? 'Try a different search or filter.' : `Create your first ${K.one.toLowerCase()}.`}<br><button class="btn primary" data-new="${kind}">New ${K.one}</button></div>`;
     $$('#listBody [data-id]').forEach(r => r.onclick = () => go(K.detail, { id: r.dataset.id }));
     bindCommon();
   };
@@ -486,7 +491,7 @@ VIEWS.credits = () => docList('credits');
 
 // ----- document editor -----
 let draft = null;
-VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
+VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) => {
   const K = DOCK[kind];
   if (!draft || draft._key !== JSON.stringify(route.params)) {
     const existing = id ? byId(kind, id) : null;
@@ -500,25 +505,30 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
       if (src) {
         Object.assign(draft, { customerId: src.customerId, items: JSON.parse(JSON.stringify(src.items)), discount: src.discount, freight: src.freight || '', installation: src.installation || '', other: src.other || '', showGst: src.showGst, igst: src.igst, notes: src.notes || '' });
         if (fromQuote) draft.fromQuote = fromQuote;
+        if (copyOf && src.oldBill) draft.oldBill = true;
         if (fromInvoice) draft.invoiceId = fromInvoice;
       }
       if (kind === 'invoices' && !id) { draft._recv = ''; draft._mode = 'Cash'; }
+      if (kind === 'invoices' && old) { draft.oldBill = true; draft.date = ''; draft.terms = ''; }
+      draft.number = nextNumber(kind, !!draft.oldBill);
     }
     if (!draft.items.length) draft.items.push(blankItem());
     draft._key = JSON.stringify(route.params);
   }
   const d = draft;
-  setTitle((id ? 'Edit ' : 'New ') + K.one, '');
+  setTitle((id ? 'Edit ' : 'New ') + (d.oldBill ? 'Old Bill' : K.one), '');
   const custOpts = live('customers').sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === d.customerId ? 'selected' : ''}>${esc(c.name)}${c.village ? ' – ' + esc(c.village) : ''}${c.phone ? ' (' + esc(c.phone) + ')' : ''}</option>`).join('');
   const invOpts = kind === 'credits' ? live('invoices').filter(i => !d.customerId || i.customerId === d.customerId).sort((a, b) => b.date.localeCompare(a.date)).map(i => `<option value="${i.id}" ${i.id === d.invoiceId ? 'selected' : ''}>${esc(i.number)} · ${fmtDate(i.date)} · ${money(docTotal(i))}</option>`).join('') : '';
+  const billTypeHtml = kind === 'invoices' ? '<div class="card billtype"><div class="seg" role="group" aria-label="Bill type"><button type="button" id="bNew" class="' + (d.oldBill ? '' : 'on') + '">New sale</button><button type="button" id="bOld" class="' + (d.oldBill ? 'on' : '') + '">Old bill</button></div><span class="small muted">' + (d.oldBill ? 'For bills previously given to farmers. Stock is not changed; amount is added to the farmer’s existing pending dues. Enter the original bill date.' : 'Items are deducted from stock automatically when saved.') + '</span></div>' : '';
   view().innerHTML = `
   <div class="stack">
+  ${billTypeHtml}
   <div class="card"><div class="form">
     <label class="f full">Farmer / Customer
       <div style="display:flex;gap:8px;margin-top:4px"><select id="eCust"><option value="">Select farmer…</option>${custOpts}</select><button class="btn" id="eNewCust" type="button">${ico('plus')} New</button></div>
     </label>
-    <label class="f">${K.one} number<input id="eNum" value="${esc(d.number)}"></label>
-    <label class="f">Date<input type="date" id="eDate" value="${d.date}"></label>
+    <label class="f">${K.one} number<input id="eNum" value="${esc(d.number)}" ${d.oldBill ? 'placeholder="Original bill number"' : ''}></label>
+    <label class="f">Date<input type="date" id="eDate" value="${d.date}" max="${todayISO()}"></label>
     ${kind === 'invoices' ? `<label class="f">Due date (optional)<input type="date" id="eDue" value="${d.dueDate || ''}"></label>` : ''}
     ${kind === 'quotations' ? `<label class="f">Valid till<input type="date" id="eValid" value="${d.validTill || ''}"></label>` : ''}
     ${kind === 'credits' ? `<label class="f">Against invoice<select id="eInv"><option value="">Not linked</option>${invOpts}</select></label><label class="f">Reason<input id="eReason" value="${esc(d.reason || '')}" placeholder="Returned items, rate correction…"></label><label class="check full"><input type="checkbox" id="eRestock" ${d.restock ? 'checked' : ''}> Add returned items back to stock</label>` : ''}
@@ -540,7 +550,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
         <label class="f">Freight / transport (₹)<input id="eFreight" inputmode="decimal" value="${d.freight || ''}" placeholder="Optional"></label>
         <label class="f">Installation charges (₹)<input id="eInstall" inputmode="decimal" value="${d.installation || ''}" placeholder="Optional"></label>
         <label class="f">Other charges (₹)<input id="eOther" inputmode="decimal" value="${d.other || ''}" placeholder="Optional"></label>
-        ${kind === 'invoices' && !id ? `<label class="f">Amount received now (₹)<input id="eRecv" inputmode="decimal" value="${d._recv || ''}" placeholder="0"></label><label class="f">Payment mode<select id="eMode">${['Cash', 'UPI', 'Bank transfer', 'Cheque'].map(m => `<option ${d._mode === m ? 'selected' : ''}>${m}</option>`).join('')}</select></label>` : ''}
+        ${kind === 'invoices' && !id ? `<label class="f">${d.oldBill ? 'Amount already received (₹)' : 'Amount received now (₹)'}<input id="eRecv" inputmode="decimal" value="${d._recv || ''}" placeholder="0"></label><label class="f">Payment mode<select id="eMode">${['Cash', 'UPI', 'Bank transfer', 'Cheque'].map(m => `<option ${d._mode === m ? 'selected' : ''}>${m}</option>`).join('')}</select></label>` : ''}
       </div>
       <div class="totals" id="eTotals"></div>
     </div>
@@ -553,7 +563,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
 
   <div class="btn-row" style="justify-content:flex-end">
     <button class="btn" id="eCancel">Cancel</button>
-    <button class="btn primary" id="eSave">Save ${K.one}</button>
+    <button class="btn primary" id="eSave">Save ${d.oldBill ? 'Old Bill' : K.one}</button>
   </div>
   </div>`;
 
@@ -613,8 +623,11 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
   $('#eFreight').oninput = () => { d.freight = num($('#eFreight').value); drawTotals(); };
   $('#eInstall').oninput = () => { d.installation = num($('#eInstall').value); drawTotals(); };
   $('#eOther').oninput = () => { d.other = num($('#eOther').value); drawTotals(); };
-  $('#gHide').onclick = () => { sync(); d.showGst = false; VIEWS.editor(route.params); };
-  $('#gShow').onclick = () => { sync(); d.showGst = true; VIEWS.editor(route.params); };
+  const setGst = v => { sync(); const auto = d._auto && d.number === nextNumber(kind, !!d.oldBill); d.showGst = v; if (auto) d.number = nextNumber(kind, !!d.oldBill); VIEWS.editor(route.params); };
+  const setOld = v => { sync(); const auto = d._auto && d.number === nextNumber(kind, !!d.oldBill); d.oldBill = v; if (auto) d.number = nextNumber(kind, v); VIEWS.editor(route.params); };
+  if ($('#bNew')) { $('#bNew').onclick = () => setOld(false); $('#bOld').onclick = () => setOld(true); }
+  $('#gHide').onclick = () => setGst(false);
+  $('#gShow').onclick = () => setGst(true);
   if ($('#eIgst')) $('#eIgst').onchange = () => { d.igst = $('#eIgst').checked; drawTotals(); };
   if (kind === 'credits') $('#eCust').onchange = () => { sync(); VIEWS.editor(route.params); };
   if ($('#eInv')) $('#eInv').onchange = () => {
@@ -629,6 +642,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf }) => {
   $('#eSave').onclick = () => {
     sync();
     if (!d.customerId) return toast('Please select a farmer');
+    if (d.oldBill && !$('#eDate').value) return toast('Enter the original bill date');
     d.items = d.items.filter(it => it.name && it.name.trim());
     if (!d.items.length) { d.items.push(blankItem()); drawItems(); return toast('Add at least one item'); }
     if (live(kind).some(x => x.number === d.number && x.id !== d.id)) return toast('This number is already used');
@@ -675,7 +689,7 @@ function docDetail(kind, id) {
   actions.push(`<button class="btn danger" id="dDel">Delete</button>`);
   setTitle(`${K.one} ${d.number}`, '');
   view().innerHTML = `<div class="stack">
-    <div class="detail-head"><div><div class="b" style="font-size:16px">${esc(c.name || '—')}</div><div class="small muted">${fmtDate(d.date)} · ${money(docTotal(d))} ${status ? `· <span class="badge ${status}">${STATUS_LBL[status]}</span>` : ''} <span class="badge ${d.showGst ? 'gst' : 'nogst'}">${d.showGst ? 'GST bill' : 'Non-GST bill'}</span></div></div>
+    <div class="detail-head"><div><div class="b" style="font-size:16px">${esc(c.name || '—')}</div><div class="small muted">${fmtDate(d.date)} · ${money(docTotal(d))} ${status ? `· <span class="badge ${status}">${STATUS_LBL[status]}</span>` : ''} <span class="badge ${d.showGst ? 'gst' : 'nogst'}">${d.showGst ? 'GST bill' : 'Non-GST bill'}</span>${d.oldBill ? ' <span class="badge old">Old bill · stock not changed</span>' : ''}</div></div>
     <div class="btn-row">${actions.join('')}</div></div>
     <div class="card" style="padding:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="small b">GST on this bill:</span><div class="seg"><button id="tHide" class="${!d.showGst ? 'on' : ''}">Hide</button><button id="tShow" class="${d.showGst ? 'on' : ''}">Show</button></div><span class="small muted">Switch anytime and reprint — amounts stay the same.</span></div>
     ${extra}
@@ -695,7 +709,7 @@ function docDetail(kind, id) {
   $$('[data-cn]').forEach(a => a.onclick = e => { e.preventDefault(); go('credit', { id: a.dataset.cn }); });
   $('#dDel').onclick = async () => {
     const pays = kind === 'invoices' ? live('payments').filter(p => p.invoiceId === d.id) : [];
-    const msg = `Delete ${K.one.toLowerCase()} <b>${esc(d.number)}</b>?` + (pays.length ? `<br><br>Its ${pays.length} linked payment(s) will also be deleted.` : '') + (kind === 'invoices' ? '<br>Stock will be added back automatically.' : '');
+    const msg = `Delete ${K.one.toLowerCase()} <b>${esc(d.number)}</b>?` + (pays.length ? `<br><br>Its ${pays.length} linked payment(s) will also be deleted.` : '') + (kind === 'invoices' ? (d.oldBill ? '<br>Stock was not changed by this old bill.' : '<br>Stock will be added back automatically.') : '');
     if (!(await confirmBox('Delete ' + K.one, msg))) return;
     remove(kind, d.id);
     pays.forEach(p => remove('payments', p.id));
@@ -943,7 +957,7 @@ VIEWS.product = ({ id }) => {
   const mv = [];
   if (num(p.opening)) mv.push({ date: '', label: 'Opening stock', q: num(p.opening) });
   live('stock').filter(m => m.productId === id).forEach(m => mv.push({ date: m.date, label: { in: 'Stock in', out: 'Stock out', set: 'Stock count adjustment' }[m.type] + (m.note ? ' · ' + m.note : ''), q: num(m.qty), sid: m.id }));
-  live('invoices').forEach(i => i.items.forEach(it => { if (it.productId === id) mv.push({ date: i.date, label: `Sold · ${i.number} · ${custName(i.customerId)}`, q: -num(it.qty), go: ['invoice', i.id] }); }));
+  live('invoices').forEach(i => !i.oldBill && i.items.forEach(it => { if (it.productId === id) mv.push({ date: i.date, label: `Sold · ${i.number} · ${custName(i.customerId)}`, q: -num(it.qty), go: ['invoice', i.id] }); }));
   live('credits').forEach(c => { if (c.restock) c.items.forEach(it => { if (it.productId === id) mv.push({ date: c.date, label: `Returned · ${c.number}`, q: num(it.qty), go: ['credit', c.id] }); }); });
   mv.sort((a, b) => a.date.localeCompare(b.date));
   let run = 0; mv.forEach(m => { run += m.q; m.bal = run; });
@@ -1081,6 +1095,7 @@ VIEWS.settings = () => {
   <div class="card"><h3>Billing preferences</h3><div class="form">
     <label class="f">Default for new bills<select id="s_defaultGst"><option value="hide" ${S.defaultGst === 'hide' ? 'selected' : ''}>Hide GST (farmer bills)</option><option value="show" ${S.defaultGst === 'show' ? 'selected' : ''}>Show GST (tax invoice)</option></select></label>
     <label class="f">Invoice prefix<input id="s_prefixInv" value="${esc(S.prefixInv)}"></label>
+    <label class="f">Old bill prefix<input id="s_prefixOld" value="${esc(S.prefixOld || 'OLD-')}"></label>
     <label class="f">Quotation prefix<input id="s_prefixQuo" value="${esc(S.prefixQuo)}"></label>
     <label class="f">Credit note prefix<input id="s_prefixCn" value="${esc(S.prefixCn)}"></label>
     <label class="check full"><input type="checkbox" id="s_inclusiveNote" ${S.inclusiveNote ? 'checked' : ''}> Print “Rates inclusive of all taxes” on non-GST bills</label>
@@ -1107,7 +1122,7 @@ VIEWS.settings = () => {
   <div class="card"><h3>Install as an app</h3><p class="small muted" style="margin:0">Android (Chrome): open the menu ⋮ → “Add to Home screen / Install app”. PC (Chrome or Edge): click the install icon in the address bar. After installing, the app opens even without internet.</p></div>
   </div>`;
   const collect = () => {
-    ['name', 'tagline', 'address', 'gstin', 'phone', 'email', 'state', 'upi', 'signatory', 'bank', 'defaultGst', 'prefixInv', 'prefixQuo', 'prefixCn', 'terms', 'quoteTerms'].forEach(k => S[k] = $('#s_' + k).value);
+    ['name', 'tagline', 'address', 'gstin', 'phone', 'email', 'state', 'upi', 'signatory', 'bank', 'defaultGst', 'prefixInv', 'prefixOld', 'prefixQuo', 'prefixCn', 'terms', 'quoteTerms'].forEach(k => S[k] = $('#s_' + k).value);
     S.inclusiveNote = $('#s_inclusiveNote').checked; S.showGstinOnNonGst = $('#s_showGstinOnNonGst').checked;
     const ny = { url: $('#y_url').value.trim().replace(/\/$/, ''), key: $('#y_key').value.trim(), email: $('#y_email').value.trim(), password: $('#y_password').value, auto: $('#y_auto').checked };
     if (ny.url !== Y.url || ny.email !== Y.email) { DB.meta.token = null; DB.meta.lastPull = 0; }
