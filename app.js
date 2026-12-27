@@ -613,7 +613,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
   drawItems();
 
   const sync = () => {
-    d.customerId = $('#eCust').value; d.number = $('#eNum').value.trim(); d.date = $('#eDate').value || todayISO();
+    d.customerId = $('#eCust').value; d.number = $('#eNum').value.trim(); d.date = $('#eDate').value || (d.oldBill ? '' : todayISO());
     if ($('#eDue')) d.dueDate = $('#eDue').value; if ($('#eValid')) d.validTill = $('#eValid').value;
     if ($('#eInv')) d.invoiceId = $('#eInv').value; if ($('#eReason')) d.reason = $('#eReason').value; if ($('#eRestock')) d.restock = $('#eRestock').checked;
     d.discount = num($('#eDisc').value); d.freight = num($('#eFreight').value); d.installation = num($('#eInstall').value); d.other = num($('#eOther').value); d.notes = $('#eNotes').value; if ($('#eTerms')) d.terms = $('#eTerms').value;
@@ -624,7 +624,7 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
   $('#eInstall').oninput = () => { d.installation = num($('#eInstall').value); drawTotals(); };
   $('#eOther').oninput = () => { d.other = num($('#eOther').value); drawTotals(); };
   const setGst = v => { sync(); d.showGst = v; VIEWS.editor(route.params); };
-  const setOld = v => { sync(); const wasAuto = d.number === nextNumber(kind, !!d.oldBill); d.oldBill = v; if (wasAuto) d.number = nextNumber(kind, v); VIEWS.editor(route.params); };
+  const setOld = v => { sync(); const wasAuto = d.number === nextNumber(kind, !!d.oldBill); d.oldBill = v; d.date = v ? '' : todayISO(); if (wasAuto) d.number = nextNumber(kind, v); VIEWS.editor(route.params); };
   if ($('#bNew')) { $('#bNew').onclick = () => setOld(false); $('#bOld').onclick = () => setOld(true); }
   $('#gHide').onclick = () => setGst(false);
   $('#gShow').onclick = () => setGst(true);
