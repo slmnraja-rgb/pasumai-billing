@@ -415,7 +415,7 @@ VIEWS.dashboard = () => {
       <div><div class="hs-l">Collected</div><div class="hs-v">${money0(recv)}</div><div class="hs-s">Today's sales ${money0(todaySales)}</div></div>
       <div><div class="hs-l">Pending from farmers</div><div class="hs-v warn">${money0(pendingAll)}</div><div class="hs-s">${dueFarmers} farmer${dueFarmers === 1 ? '' : 's'} · all time</div></div>
     </div>
-    <div class="hero-actions"><button class="hbtn" data-new="invoices">${ico('plus')} Invoice</button><button class="hbtn" data-new="quotations">${ico('plus')} Quotation</button><button class="hbtn" id="dashPay">${ico('plus')} Payment</button><button class="hbtn" id="dashStock">${ico('plus')} Stock in</button><button class="hbtn" data-new="credits">${ico('plus')} Credit note</button></div>
+    <div class="hero-actions"><button class="hbtn" data-new="invoices">${ico('plus')} Invoice</button><button class="hbtn" data-new="quotations">${ico('plus')} Quotation</button><button class="hbtn" id="dashPay">${ico('plus')} Payment</button><button class="hbtn" id="dashStock">${ico('plus')} Stock in</button><button class="hbtn" data-new="credits">${ico('plus')} Credit note</button><button class="hbtn" data-newold="1">${ico('plus')} Old bill</button></div>
   </div>
 
   <div class="grid kpis mini">
