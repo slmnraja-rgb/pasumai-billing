@@ -623,8 +623,8 @@ VIEWS.editor = ({ kind, id, fromQuote, fromInvoice, customerId, copyOf, old }) =
   $('#eFreight').oninput = () => { d.freight = num($('#eFreight').value); drawTotals(); };
   $('#eInstall').oninput = () => { d.installation = num($('#eInstall').value); drawTotals(); };
   $('#eOther').oninput = () => { d.other = num($('#eOther').value); drawTotals(); };
-  const setGst = v => { sync(); const auto = d._auto && d.number === nextNumber(kind, !!d.oldBill); d.showGst = v; if (auto) d.number = nextNumber(kind, !!d.oldBill); VIEWS.editor(route.params); };
-  const setOld = v => { sync(); const auto = d._auto && d.number === nextNumber(kind, !!d.oldBill); d.oldBill = v; if (auto) d.number = nextNumber(kind, v); VIEWS.editor(route.params); };
+  const setGst = v => { sync(); d.showGst = v; VIEWS.editor(route.params); };
+  const setOld = v => { sync(); const wasAuto = d.number === nextNumber(kind, !!d.oldBill); d.oldBill = v; if (wasAuto) d.number = nextNumber(kind, v); VIEWS.editor(route.params); };
   if ($('#bNew')) { $('#bNew').onclick = () => setOld(false); $('#bOld').onclick = () => setOld(true); }
   $('#gHide').onclick = () => setGst(false);
   $('#gShow').onclick = () => setGst(true);
@@ -827,7 +827,7 @@ VIEWS.customer = ({ id }) => {
   setTitle(c.name, '');
   const ev = [];
   if (num(c.opening)) ev.push({ date: '0000', label: 'Opening balance', dr: num(c.opening), cr: 0 });
-  live('invoices').filter(i => i.customerId === id).forEach(i => ev.push({ date: i.date, label: 'Invoice ' + i.number, dr: docTotal(i), cr: 0, go: ['invoice', i.id] }));
+  live('invoices').filter(i => i.customerId === id).forEach(i => ev.push({ date: i.date, label: (i.oldBill ? 'Old bill ' : 'Invoice ') + i.number, dr: docTotal(i), cr: 0, go: ['invoice', i.id] }));
   live('credits').filter(i => i.customerId === id).forEach(i => ev.push({ date: i.date, label: 'Credit note ' + i.number, dr: 0, cr: docTotal(i), go: ['credit', i.id] }));
   live('payments').filter(p => p.customerId === id).forEach(p => ev.push({ date: p.date, label: 'Payment · ' + p.mode + (p.note ? ' · ' + p.note : ''), dr: 0, cr: num(p.amount), pay: p.id }));
   ev.sort((a, b) => a.date.localeCompare(b.date));
