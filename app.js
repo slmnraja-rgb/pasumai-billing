@@ -688,7 +688,7 @@ function docDetail(kind, id) {
   actions.push(`<button class="btn" id="dPrint">Print / PDF</button>`, `<button class="btn wa" id="dWa">WhatsApp</button>`, `<button class="btn" id="dEdit">Edit</button>`, `<button class="btn" id="dCopy">Duplicate</button>`);
   if (kind === 'invoices') actions.push(`<button class="btn" id="dCn">Credit note</button>`);
   actions.push(`<button class="btn danger" id="dDel">Delete</button>`);
-  setTitle(`${K.one} ${d.number}`, '');
+  setTitle(`${d.oldBill ? 'Old Bill' : K.one} ${d.number}`, '');
   view().innerHTML = `<div class="stack">
     <div class="detail-head"><div><div class="b" style="font-size:16px">${esc(c.name || '—')}</div><div class="small muted">${fmtDate(d.date)} · ${money(docTotal(d))} ${status ? `· <span class="badge ${status}">${STATUS_LBL[status]}</span>` : ''} <span class="badge ${d.showGst ? 'gst' : 'nogst'}">${d.showGst ? 'GST bill' : 'Non-GST bill'}</span>${d.oldBill ? ' <span class="badge old">Old bill · stock not changed</span>' : ''}</div></div>
     <div class="btn-row">${actions.join('')}</div></div>
@@ -725,7 +725,7 @@ VIEWS.credit = p => docDetail('credits', p.id);
 function docHTML(kind, d) {
   const S = DB.settings, c = byId('customers', d.customerId) || DB.customers.find(x => x.id === d.customerId) || {};
   const t = calcDoc(d), g = d.showGst;
-  const title = kind === 'quotations' ? 'QUOTATION' : kind === 'credits' ? 'CREDIT NOTE' : (g ? 'TAX INVOICE' : 'INVOICE');
+  const title = kind === 'quotations' ? 'QUOTATION' : kind === 'credits' ? 'CREDIT NOTE' : d.oldBill ? 'OLD BILL' : (g ? 'TAX INVOICE' : 'INVOICE');
   const showHsn = g && t.lines.some(l => l.hsn);
   const half = t.tax / 2;
   const linkedInv = kind === 'credits' && d.invoiceId ? byId('invoices', d.invoiceId) : null;
@@ -777,7 +777,7 @@ function whatsappDoc(kind, d) {
   const c = byId('customers', d.customerId) || {}, t = calcDoc(d), S = DB.settings;
   const bal = kind === 'invoices' ? balances().inv[d.id] : null;
   const lines = t.lines.map(l => `• ${l.name} – ${l.qty} ${l.unit || ''} × ${r2(l.rate)} = ₹${l.amount.toFixed(2)}`).join('\n');
-  const label = { invoices: 'Invoice', quotations: 'Quotation', credits: 'Credit Note' }[kind];
+  const label = kind === 'invoices' && d.oldBill ? 'Old Bill' : { invoices: 'Invoice', quotations: 'Quotation', credits: 'Credit Note' }[kind];
   let msg = `Vanakkam ${c.name || ''},\n\n${label} *${d.number}* dated ${fmtDate(d.date)} from *${S.name}*\n\n${lines}\n\n*Total: ${money(t.grand)}*`;
   if (kind === 'invoices' && num(d.previousBalance) > 0.5) msg += `\nPrevious outstanding: ${money(d.previousBalance)}`;
   if (bal && bal.balance > 0.5) msg += `\nBalance due: ${money(bal.balance)}`;
